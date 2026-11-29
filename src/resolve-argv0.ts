@@ -97,6 +97,15 @@ export interface WrapperSpec {
    */
   readonly assignmentOperands?: "shell-identifier" | "env" | "sudo";
 
+  /**
+   * When true, consume a lone `-` during option scanning or immediately
+   * after `--`, and finish option scanning. This models GNU `env`'s legacy
+   * spelling of `-i`. While options are active, any configured flag rule
+   * matching `-` takes precedence. The configured assignment and positional
+   * operand rules still apply to subsequent words. Defaults to false.
+   */
+  readonly loneDashEndsOptions?: boolean;
+
   /** Exact flag tokens that take no operand of their own (e.g. `-i`, `-c`). */
   readonly noArgFlags?: readonly string[];
 
@@ -177,6 +186,10 @@ export interface WrapperSpec {
  * replace or extend it via {@link ResolveArgv0Options.transparentWrappers}
  * under the same explicit grammar contract.
  *
+ * The GNU `env` entry enables {@link WrapperSpec.loneDashEndsOptions}.
+ * It consumes one leading `-` after any options (including `--`), then
+ * scans assignments followed by the utility.
+ *
  * Frozen (including each entry object and its own array/regexp fields) so
  * immutability of this shared, module-scoped table is a contract, not just
  * a convention any importer happens to honor. Per-call wrapper options are
@@ -247,6 +260,7 @@ export const DEFAULT_TRANSPARENT_WRAPPERS: readonly WrapperSpec[] = deepFreeze([
     // https://github.com/coreutils/coreutils/blob/v9.8/src/env.c#L797
     // https://github.com/freebsd/freebsd-src/blob/releng/14.3/usr.bin/env/env.c#L188
     assignmentOperands: "env",
+    loneDashEndsOptions: true,
     noArgFlags: ["-i", "--ignore-environment", "-0", "--null", "-v", "--debug"],
     argFlags: ["-u", "--unset", "-C", "--chdir"],
     // GNU env(1) `-S`/`--split-string=S`: processes and splits `S` into
@@ -918,10 +932,12 @@ type AdvanceResult =
  * `--` for every wrapper here. A wrapper's mandatory positional operand
  * (e.g. `timeout`'s `DURATION`) is a distinct, non-flag concept and is
  * still consumed normally after `--` — only *flag* recognition stops.
- * Assignment recognition follows the explicit grammar: `env` scans
- * assignments even after `--` and stops option parsing at its first
- * assignment; `sudo` and the shell-identifier grammar recognize
- * assignments only before `--` and allow later options.
+ * A model with the legacy dash operand rule skips one initial `-` after
+ * `--` or after all declared flag rules have been tried. Assignment
+ * recognition follows the explicit grammar: `env` scans assignments
+ * after option scanning and ends option scanning at its first assignment.
+ * `sudo` and the shell-identifier grammar recognize assignments only
+ * before `--` and allow later options.
  */
 function advancePastWrapperOperands(
   site: CommandSite,
@@ -950,6 +966,13 @@ function advancePastWrapperOperands(
     if (!optionsEnded && text === "--") {
       optionsEnded = true;
       index += 1;
+      // GNU env checks for a lone dash once after getopt, even after `--`.
+      if (spec.loneDashEndsOptions === true) {
+        const operand = argv.at(index);
+        if (operand?.static === true && operand.text === "-") {
+          index += 1;
+        }
+      }
       continue;
     }
     // An '=' in an active option (e.g. --unset=NAME) does not make it an
@@ -1029,6 +1052,11 @@ function advancePastWrapperOperands(
       }
       if (clusterMatch === "two") {
         index += 2;
+        continue;
+      }
+      if (text === "-" && spec.loneDashEndsOptions === true) {
+        optionsEnded = true;
+        index += 1;
         continue;
       }
       // A flag-shaped word this wrapper doesn't recognize is checked
@@ -1242,6 +1270,14 @@ function validateWrapperSpec(spec: WrapperSpec, index: number): void {
   ) {
     throw new ShAnalyzeInvalidWrapperSpecError(
       `${context}.shellBuiltin must be a boolean when present`,
+    );
+  }
+  if (
+    spec.loneDashEndsOptions !== undefined &&
+    typeof spec.loneDashEndsOptions !== "boolean"
+  ) {
+    throw new ShAnalyzeInvalidWrapperSpecError(
+      `${context}.loneDashEndsOptions must be a boolean when present`,
     );
   }
   // JavaScript callers can bypass the declared union; validate raw boundary data.

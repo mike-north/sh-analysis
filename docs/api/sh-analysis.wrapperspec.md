@@ -79,6 +79,23 @@ Active option parsing always takes precedence over utility assignments: `--unset
 </td></tr>
 <tr><td>
 
+[loneDashEndsOptions?](./sh-analysis.wrapperspec.lonedashendsoptions.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+boolean
+
+</td><td>
+
+_(Optional)_ When true, consume a lone `-` during option scanning or immediately after `--`<!-- -->, and finish option scanning. This models GNU `env`<!-- -->'s legacy spelling of `-i`<!-- -->. While options are active, any configured flag rule matching `-` takes precedence. The configured assignment and positional operand rules still apply to subsequent words. Defaults to false.
+
+</td></tr>
+<tr><td>
+
 [names](./sh-analysis.wrapperspec.names.md)
 
 </td><td>

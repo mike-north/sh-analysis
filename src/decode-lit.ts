@@ -4,14 +4,11 @@
  * — a non-quoted backslash and the character it escapes both remain in
  * `Lit.Value` exactly as written, undecoded (verified empirically; see
  * `test/analyze-resolve-word.test.ts`) — so this module performs the two
- * context-dependent decodings Bash itself defines for a `Lit` depending on
- * whether it is a direct child of a `Word` ("unquoted") or nested inside a
- * `DblQuoted` ("double-quoted"). The one exception is a backslash-newline
- * *line continuation*: mvdan/sh's lexer consumes and discards it before
- * `Lit.Value` is ever populated (verified empirically — parsing
- * `cmd a\` + newline + `s` yields a `Lit` whose `value` is `"as"`, with no
- * trace of the backslash or newline), so unlike ordinary escapes it never
- * reaches this module and there is nothing here left to decode for it.
+ * context-dependent decodings Bash defines for a `Lit` depending on whether
+ * it is a direct child of a `Word` ("unquoted") or nested inside a `DblQuoted`
+ * ("double-quoted"). `Lit.Value` can also contain a backslash-newline line
+ * continuation after an escaped backslash. Both decoders remove any such
+ * continuation that remains in the literal value.
  *
  * @see https://www.gnu.org/software/bash/manual/bash.html#Escape-Character
  * @see https://www.gnu.org/software/bash/manual/bash.html#Double-Quotes
@@ -62,9 +59,8 @@ export interface UnquotedLitResult {
  * Decodes a `Lit` part's raw value when it is an unquoted, direct child of
  * a `Word` (not nested inside `DblQuoted`). Per Bash Reference Manual
  * §3.1.2.1, "Escape Character": a non-quoted backslash preserves the
- * literal value of the very next character. (A backslash-newline line
- * continuation never reaches this function at all — see this module's
- * doc comment — so there is no such case to handle here.) Escaping a glob
+ * literal value of the very next character, except that backslash-newline
+ * is a continuation and both characters are removed. Escaping a glob
  * metacharacter or bracket character suppresses its special meaning, so
  * `hasGlob` and `brackets` only ever reflect *unescaped* occurrences.
  * The caller decides whether filename generation can occur in the word's
@@ -81,7 +77,9 @@ export function decodeUnquotedLit(raw: string): UnquotedLitResult {
     const ch = raw[i];
     if (ch === "\\" && i + 1 < raw.length) {
       const next = raw[i + 1];
-      text += next;
+      if (next !== "\n") {
+        text += next;
+      }
       i += 2;
       continue;
     }
@@ -97,24 +95,23 @@ export function decodeUnquotedLit(raw: string): UnquotedLitResult {
   return { text, hasGlob, brackets };
 }
 
-/** Characters after which a backslash retains special meaning inside double quotes. */
-const DBLQUOTED_ESCAPABLE: ReadonlySet<string> = new Set(["$", "`", '"', "\\"]);
+/** Characters that a backslash can escape inside double quotes. */
+const DBLQUOTED_ESCAPABLE: ReadonlySet<string> = new Set([
+  "$",
+  "`",
+  '"',
+  "\\",
+  "\n",
+]);
 
 /**
  * Decodes a `Lit` part's raw value when nested inside a `DblQuoted`. Per
  * Bash Reference Manual §3.1.2.3, "Double Quotes": inside double quotes, a
  * backslash retains its special meaning only when followed by `$`, `` ` ``,
- * `"`, `\`, or newline; any other backslash is preserved literally (both
- * the backslash and the following character remain in the result). (As
- * with {@link decodeUnquotedLit}, a backslash-newline line continuation
- * never reaches this function — mvdan/sh's lexer strips it before
- * `Lit.Value` is populated even inside double quotes, verified empirically:
- * parsing `"a\` + newline + `b"` yields two sibling `Lit` nodes, `"a"` and
- * `"b"`, with no `Lit` ever containing the backslash or newline — so there
- * is no such case for this function to decode.) Quoting always suppresses
- * pattern matching (Filename Expansion never applies to quoted text), so
- * double-quoted `Lit` text never contributes to a word's glob
- * classification — this function has no `hasGlob` output.
+ * `"`, `\`, or newline. Backslash-newline is a continuation and both
+ * characters are removed. Before other characters, the backslash stays
+ * literal. Double-quoted `Lit` text does not contribute to a word's glob
+ * classification because quoting suppresses filename expansion.
  *
  * @internal
  */
@@ -126,14 +123,12 @@ export function decodeDblQuotedLit(raw: string): string {
     if (ch === "\\" && i + 1 < raw.length) {
       const next = raw[i + 1];
       if (DBLQUOTED_ESCAPABLE.has(next)) {
-        text += next;
+        if (next !== "\n") {
+          text += next;
+        }
         i += 2;
         continue;
       }
-      // Not one of the escapable characters: the backslash stays literal.
-      text += ch;
-      i += 1;
-      continue;
     }
     text += ch;
     i += 1;

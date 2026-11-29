@@ -169,6 +169,7 @@ export type WordResolutionReason = "expansion" | "tilde" | "glob" | "brace" | "l
 export interface WrapperSpec {
     readonly argFlags?: readonly string[];
     readonly assignmentOperands?: "shell-identifier" | "env" | "sudo";
+    readonly loneDashEndsOptions?: boolean;
     readonly names: readonly string[];
     readonly noArgFlagPattern?: RegExp;
     readonly noArgFlags?: readonly string[];

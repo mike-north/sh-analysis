@@ -4,7 +4,11 @@
  * sudo parse_args.c; no command in these fixtures is executed.
  */
 import { describe, expect, it } from "vitest";
-import { enumerateCommands, resolveArgv0 } from "../../src/index.js";
+import {
+  DEFAULT_TRANSPARENT_WRAPPERS,
+  enumerateCommands,
+  resolveArgv0,
+} from "../../src/index.js";
 import type {
   Argv0Resolution,
   ResolveArgv0Options,
@@ -25,6 +29,15 @@ function resolve(
     throw new Error("fixture must contain one command");
   }
   return resolveArgv0(site, options);
+}
+
+/** Retrieve the documented env grammar for tests that copy or extend it. */
+function defaultEnvSpec(): WrapperSpec {
+  const spec = DEFAULT_TRANSPARENT_WRAPPERS.find(({ names }) =>
+    names.includes("env"),
+  );
+  if (spec === undefined) throw new Error("expected a default env spec");
+  return spec;
 }
 
 describe("utility assignment operands", () => {
@@ -84,6 +97,96 @@ describe("utility assignment operands", () => {
     ["sudo -u alice A-B=1 rm", "rm"],
   ])("%s respects utility scanning boundaries", (source, command) => {
     expect(resolve(source).effective).toEqual({ static: true, text: command });
+  });
+
+  // GNU env consumes a lone dash once, right after getopt and before assignments.
+  it.each([
+    ["env - PATH=/usr/bin node server.js", "node", 3],
+    ["env - -u HOME printenv", "-u", 2],
+    ["env -- - PATH=/usr/bin printenv", "printenv", 4],
+    ["env -i - PATH=/usr/bin printenv", "printenv", 4],
+    ["env A=1 - printenv", "-", 2],
+    ["env - - printenv", "-", 2],
+  ])("%s identifies %s as the utility", (source, command, index) => {
+    const result = resolve(source);
+    expect(result.chainIndices).toEqual([0, index]);
+    expect(result.effective).toEqual({ static: true, text: command });
+  });
+
+  it.each([
+    ["a spread copy", { ...defaultEnvSpec() }],
+    [
+      "a fresh spec",
+      { names: ["env"], assignmentOperands: "env", loneDashEndsOptions: true },
+    ],
+  ] satisfies readonly (readonly [string, WrapperSpec])[])(
+    "preserves the GNU env dash operand with %s",
+    (_label, spec) => {
+      const result = resolve("env -- - PATH=/usr/bin printenv", {
+        transparentWrappers: [spec],
+      });
+      expect(result.effective).toEqual({ static: true, text: "printenv" });
+      expect(result.chainIndices).toEqual([0, 4]);
+    },
+  );
+
+  it("preserves the GNU env dash operand when extending argFlags", () => {
+    const env = defaultEnvSpec();
+    const result = resolve("env --argv0=alias - /usr/bin/printf '%s\\n' OK", {
+      transparentWrappers: [
+        { ...env, argFlags: [...(env.argFlags ?? []), "--argv0"] },
+      ],
+    });
+    expect(result.effective).toEqual({ static: true, text: "/usr/bin/printf" });
+    expect(result.chainIndices).toEqual([0, 3]);
+  });
+
+  it("honors an explicit lone-dash flag with the env assignment grammar", () => {
+    // A Bash relay that shifts the two flags invokes printf with the remaining arguments.
+    const result = resolve('relay - -i /usr/bin/printf "%s\\n" OK', {
+      transparentWrappers: [
+        {
+          names: ["relay"],
+          assignmentOperands: "env",
+          noArgFlags: ["-", "-i"],
+        },
+      ],
+    });
+    expect(result.effective).toEqual({ static: true, text: "/usr/bin/printf" });
+    expect(result.chainIndices).toEqual([0, 3]);
+  });
+
+  it.each([
+    ["relay - printenv", 1],
+    ["relay -- - printenv", 2],
+  ])(
+    "%s treats a lone dash as the utility without a dash rule",
+    (source, index) => {
+      const result = resolve(source, {
+        transparentWrappers: [{ names: ["relay"], assignmentOperands: "env" }],
+      });
+      expect(result.effective).toEqual({ static: true, text: "-" });
+      expect(result.chainIndices).toEqual([0, index]);
+    },
+  );
+
+  it("honors an explicit lone-dash flag on a spec derived from GNU env", () => {
+    const relay = {
+      ...defaultEnvSpec(),
+      names: ["relay"],
+      noArgFlags: ["-", "-i"],
+    };
+    const result = resolve('relay - -i /usr/bin/printf "%s\\n" OK', {
+      transparentWrappers: [relay],
+    });
+    expect(result.effective).toEqual({ static: true, text: "/usr/bin/printf" });
+    expect(result.chainIndices).toEqual([0, 3]);
+
+    const afterOptions = resolve("relay -- - printenv", {
+      transparentWrappers: [{ ...relay, loneDashEndsOptions: false }],
+    });
+    expect(afterOptions.effective).toEqual({ static: true, text: "-" });
+    expect(afterOptions.chainIndices).toEqual([0, 2]);
   });
 
   it("env split-string remains unresolved while option parsing is active", () => {
