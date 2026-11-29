@@ -8,8 +8,8 @@ importers:
   .:
     dependencies:
       sh-ast:
-        specifier: ^0.12.0
-        version: 0.12.0
+        specifier: ^0.13.0
+        version: 0.13.0
     devDependencies:
       "@changesets/assemble-release-plan":
         specifier: 7.0.0
@@ -2804,10 +2804,10 @@ packages:
     engines: { node: ">=10" }
     hasBin: true
 
-  sh-ast@0.12.0:
+  sh-ast@0.13.0:
     resolution:
       {
-        integrity: sha512-ox9ZmXFAwoqirULczi8BNlBlcR0GvHerR0pJOZZvOo5ilhNE54I6LEhwhqnWlVkgK4Nt77wyb/GQHBrsIkZrlg==,
+        integrity: sha512-GMX5pu48p6X2DhlY+8wmyGhcpbQ7/W4zduTnC7tcqGnu1D8kzILXza9n2ieSFw2ew9IX9YXifB1pg2lBORsvdw==,
       }
     engines: { node: ^22.14.0 || >=24 }
 
@@ -5006,7 +5006,7 @@ snapshots:
 
   semver@7.8.6: {}
 
-  sh-ast@0.12.0: {}
+  sh-ast@0.13.0: {}
 
   shebang-command@2.0.0:
     dependencies:
