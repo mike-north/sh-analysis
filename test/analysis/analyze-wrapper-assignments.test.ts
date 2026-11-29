@@ -86,6 +86,20 @@ describe("utility assignment operands", () => {
     expect(resolve(source).effective).toEqual({ static: true, text: command });
   });
 
+  // GNU env consumes a lone dash once, right after getopt and before assignments.
+  it.each([
+    ["env - PATH=/usr/bin node server.js", "node", 3],
+    ["env - -u HOME printenv", "-u", 2],
+    ["env -- - PATH=/usr/bin printenv", "printenv", 4],
+    ["env -i - PATH=/usr/bin printenv", "printenv", 4],
+    ["env A=1 - printenv", "-", 2],
+    ["env - - printenv", "-", 2],
+  ])("%s identifies %s as the utility", (source, command, index) => {
+    const result = resolve(source);
+    expect(result.chainIndices).toEqual([0, index]);
+    expect(result.effective).toEqual({ static: true, text: command });
+  });
+
   it("env split-string remains unresolved while option parsing is active", () => {
     expect(resolve("env -S 'a b'").effective).toEqual({
       static: false,

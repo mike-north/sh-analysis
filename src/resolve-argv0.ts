@@ -83,10 +83,12 @@ export interface WrapperSpec {
    *
    * - `'shell-identifier'`: the ASCII `NAME=value` rule before `--`;
    *   options may resume after an assignment.
-   * - `'env'`: after options, consume words containing `=` (including after
-   *   `--`). The first assignment ends option scanning permanently. Empty
-   *   names (`=value`) produce `'ambiguous-assignment'` because GNU/glibc
-   *   and BSD differ on whether they can be installed in the environment.
+   * - `'env'`: after options (including `--`), consume at most one lone `-`
+   *   as GNU `env`'s legacy equivalent of `-i`, then consume words containing
+   *   `=`. A lone `-` in that first operand position or the first assignment
+   *   ends option scanning permanently. Empty names (`=value`) produce
+   *   `'ambiguous-assignment'` because GNU/glibc and BSD differ on whether
+   *   they can be installed in the environment.
    * - `'sudo'`: before `--`, consume words containing `=` unless they start
    *   with `/` or `=`; option scanning may resume after each assignment.
    *
@@ -919,8 +921,8 @@ type AdvanceResult =
  * (e.g. `timeout`'s `DURATION`) is a distinct, non-flag concept and is
  * still consumed normally after `--` — only *flag* recognition stops.
  * Assignment recognition follows the explicit grammar: `env` scans
- * assignments even after `--` and stops option parsing at its first
- * assignment; `sudo` and the shell-identifier grammar recognize
+ * assignments after `--`, after its initial lone `-`, or as the first
+ * non-option operands. `sudo` and the shell-identifier grammar recognize
  * assignments only before `--` and allow later options.
  */
 function advancePastWrapperOperands(
@@ -947,9 +949,19 @@ function advancePastWrapperOperands(
     if (text === undefined) {
       return { kind: "next", index };
     }
-    if (!optionsEnded && text === "--") {
+    if (
+      !optionsEnded &&
+      (text === "--" || (assignmentGrammar === "env" && text === "-"))
+    ) {
       optionsEnded = true;
       index += 1;
+      // GNU env checks for a lone dash once after getopt, even after `--`.
+      if (text === "--" && assignmentGrammar === "env") {
+        const operand = argv.at(index);
+        if (operand?.static === true && operand.text === "-") {
+          index += 1;
+        }
+      }
       continue;
     }
     // An '=' in an active option (e.g. --unset=NAME) does not make it an

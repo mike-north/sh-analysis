@@ -19,7 +19,7 @@
  * @see https://pkg.go.dev/mvdan.cc/sh/v3@v3.13.1/syntax — word-part node types (ground truth)
  */
 import { describe, expect, it } from "vitest";
-import { resolveWord } from "../../src/index.js";
+import { enumerateCommands, resolveWord } from "../../src/index.js";
 import type { WordResolution } from "../../src/index.js";
 import { parseSync } from "sh-ast";
 import type { Word, WordPart } from "sh-ast";
@@ -201,6 +201,39 @@ describe("resolveWord — criterion 1: positive (static) resolution table", () =
 
   it.each(rows)("$label", ({ src, text }) => {
     expect(resolve(src)).toEqual({ static: true, text });
+  });
+});
+
+describe("backslash-newline after escaped backslashes", () => {
+  const threeBackslashesThenNewline = "\\".repeat(3) + "\n";
+  const word = `a${threeBackslashesThenNewline}b`;
+
+  // Bash printf '%s\0' confirms the same three bytes in each argument.
+  it("removes the continuation from both arguments in the issue #20 repro", () => {
+    const { commands } = enumerateCommands(parseSync(`echo ${word} "${word}"`));
+    expect(commands).toHaveLength(1);
+    expect(commands[0].argv.slice(1)).toEqual([
+      { static: true, text: "a\\b" },
+      { static: true, text: "a\\b" },
+    ]);
+  });
+
+  it("preserves a newline after an escaped backslash in double quotes", () => {
+    expect(resolve(`"a${"\\".repeat(2)}\nb"`)).toEqual({
+      static: true,
+      text: "a\\\nb",
+    });
+  });
+
+  it("preserves all characters in single quotes", () => {
+    expect(resolve(`'${word}'`)).toEqual({ static: true, text: word });
+  });
+
+  it("uses ANSI-C escape rules for dollar-single quotes", () => {
+    expect(resolve(`$'${word}'`)).toEqual({
+      static: true,
+      text: `a${"\\".repeat(2)}\nb`,
+    });
   });
 });
 
