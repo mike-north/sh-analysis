@@ -112,6 +112,16 @@ it("omission and explicit undefined retain the documented default wrapper assump
   expect(rawTable(undefined, "env A=1 target").effective).toEqual(expected);
 });
 
+it.each([null, 1, "true"])(
+  "rejects a non-boolean loneDashEndsOptions value %j",
+  (loneDashEndsOptions) => {
+    expectConfigurationFailure(
+      () => rawTable([{ names: ["env"], loneDashEndsOptions }]),
+      /transparentWrappers\[0\]\.loneDashEndsOptions/,
+    );
+  },
+);
+
 it("a valid empty table intentionally disables default wrapper following", () => {
   expect(rawTable([], "env A=1 target").effective).toEqual({
     static: true,

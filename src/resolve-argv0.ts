@@ -97,6 +97,15 @@ export interface WrapperSpec {
    */
   readonly assignmentOperands?: "shell-identifier" | "env" | "sudo";
 
+  /**
+   * When true, consume a lone `-` during option scanning or immediately
+   * after `--`, and finish option scanning. This models GNU `env`'s legacy
+   * spelling of `-i`. While options are active, any configured flag rule
+   * matching `-` takes precedence. The configured assignment and positional
+   * operand rules still apply to subsequent words. Defaults to false.
+   */
+  readonly loneDashEndsOptions?: boolean;
+
   /** Exact flag tokens that take no operand of their own (e.g. `-i`, `-c`). */
   readonly noArgFlags?: readonly string[];
 
@@ -164,14 +173,6 @@ export interface WrapperSpec {
   readonly positionalOperandsBeforeCommand?: number;
 }
 
-/** Internal opt-in for GNU env's leading dash operand, independent of assignment grammar. */
-const LEGACY_DASH_OPERAND = Symbol("legacyDashOperand");
-
-/** Marks a default entry without transferring its private operand rule to copies of the spec. */
-function withLegacyDashOperand(spec: WrapperSpec): WrapperSpec {
-  return Object.defineProperty(spec, LEGACY_DASH_OPERAND, { value: true });
-}
-
 /**
  * `sh-analysis`'s default {@link WrapperSpec} table — every entry's
  * flag/operand handling is hand-derived from that wrapper's own manual
@@ -185,10 +186,9 @@ function withLegacyDashOperand(spec: WrapperSpec): WrapperSpec {
  * replace or extend it via {@link ResolveArgv0Options.transparentWrappers}
  * under the same explicit grammar contract.
  *
- * The GNU `env` entry consumes one leading `-` after option scanning
- * (including after `--`), then scans assignments followed by the utility.
- * This operand rule belongs to the default entry. The `'env'` assignment
- * grammar alone governs assignment scanning.
+ * The GNU `env` entry enables {@link WrapperSpec.loneDashEndsOptions}.
+ * It consumes one leading `-` after any options (including `--`), then
+ * scans assignments followed by the utility.
  *
  * Frozen (including each entry object and its own array/regexp fields) so
  * immutability of this shared, module-scoped table is a contract, not just
@@ -253,13 +253,14 @@ export const DEFAULT_TRANSPARENT_WRAPPERS: readonly WrapperSpec[] = deepFreeze([
   // utility are `env`'s own environment-setting mechanism (distinct from
   // `CallExpr.Assigns`). `-S`/`--split-string` is deliberately *not* an
   // `argFlags` entry — see `unresolvableFlags` below.
-  withLegacyDashOperand({
+  {
     names: ["env"],
     // GNU env v9.8 src/env.c and FreeBSD releng/14.3 usr.bin/env/env.c
     // scan strchr(word, '=') after getopt; options never resume afterward.
     // https://github.com/coreutils/coreutils/blob/v9.8/src/env.c#L797
     // https://github.com/freebsd/freebsd-src/blob/releng/14.3/usr.bin/env/env.c#L188
     assignmentOperands: "env",
+    loneDashEndsOptions: true,
     noArgFlags: ["-i", "--ignore-environment", "-0", "--null", "-v", "--debug"],
     argFlags: ["-u", "--unset", "-C", "--chdir"],
     // GNU env(1) `-S`/`--split-string=S`: processes and splits `S` into
@@ -273,7 +274,7 @@ export const DEFAULT_TRANSPARENT_WRAPPERS: readonly WrapperSpec[] = deepFreeze([
     // word happens to follow) would be a guess, not a fact. `resolveArgv0`
     // stops here with `reason: 'embedded-command'` instead.
     unresolvableFlags: ["-S", "--split-string"],
-  }),
+  },
 
   // `nohup utility [argument...]` — POSIX `nohup`. No documented options
   // besides the utility itself; the word right after `nohup` is always
@@ -966,7 +967,7 @@ function advancePastWrapperOperands(
       optionsEnded = true;
       index += 1;
       // GNU env checks for a lone dash once after getopt, even after `--`.
-      if (Object.hasOwn(spec, LEGACY_DASH_OPERAND)) {
+      if (spec.loneDashEndsOptions === true) {
         const operand = argv.at(index);
         if (operand?.static === true && operand.text === "-") {
           index += 1;
@@ -1053,7 +1054,7 @@ function advancePastWrapperOperands(
         index += 2;
         continue;
       }
-      if (text === "-" && Object.hasOwn(spec, LEGACY_DASH_OPERAND)) {
+      if (text === "-" && spec.loneDashEndsOptions === true) {
         optionsEnded = true;
         index += 1;
         continue;
@@ -1269,6 +1270,14 @@ function validateWrapperSpec(spec: WrapperSpec, index: number): void {
   ) {
     throw new ShAnalyzeInvalidWrapperSpecError(
       `${context}.shellBuiltin must be a boolean when present`,
+    );
+  }
+  if (
+    spec.loneDashEndsOptions !== undefined &&
+    typeof spec.loneDashEndsOptions !== "boolean"
+  ) {
+    throw new ShAnalyzeInvalidWrapperSpecError(
+      `${context}.loneDashEndsOptions must be a boolean when present`,
     );
   }
   // JavaScript callers can bypass the declared union; validate raw boundary data.

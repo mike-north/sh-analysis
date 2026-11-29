@@ -1,5 +1,5 @@
 ---
-"sh-analysis": patch
+"sh-analysis": minor
 ---
 
-Resolve the utility after GNU `env -` and remove backslash-newline continuations that follow escaped backslashes. Custom wrapper flags retain their configured behavior.
+Add `WrapperSpec.loneDashEndsOptions` to model GNU `env -` and preserve that rule when callers copy or extend the default `env` spec. Remove backslash-newline continuations that follow escaped backslashes.

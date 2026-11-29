@@ -31,6 +31,15 @@ function resolve(
   return resolveArgv0(site, options);
 }
 
+/** Retrieve the documented env grammar for tests that copy or extend it. */
+function defaultEnvSpec(): WrapperSpec {
+  const spec = DEFAULT_TRANSPARENT_WRAPPERS.find(({ names }) =>
+    names.includes("env"),
+  );
+  if (spec === undefined) throw new Error("expected a default env spec");
+  return spec;
+}
+
 describe("utility assignment operands", () => {
   // env.c scans strchr(word, '='); sudo is_envar also rejects / and = prefixes.
   it.each([
@@ -104,6 +113,34 @@ describe("utility assignment operands", () => {
     expect(result.effective).toEqual({ static: true, text: command });
   });
 
+  it.each([
+    ["a spread copy", { ...defaultEnvSpec() }],
+    [
+      "a fresh spec",
+      { names: ["env"], assignmentOperands: "env", loneDashEndsOptions: true },
+    ],
+  ] satisfies readonly (readonly [string, WrapperSpec])[])(
+    "preserves the GNU env dash operand with %s",
+    (_label, spec) => {
+      const result = resolve("env -- - PATH=/usr/bin printenv", {
+        transparentWrappers: [spec],
+      });
+      expect(result.effective).toEqual({ static: true, text: "printenv" });
+      expect(result.chainIndices).toEqual([0, 4]);
+    },
+  );
+
+  it("preserves the GNU env dash operand when extending argFlags", () => {
+    const env = defaultEnvSpec();
+    const result = resolve("env --argv0=alias - /usr/bin/printf '%s\\n' OK", {
+      transparentWrappers: [
+        { ...env, argFlags: [...(env.argFlags ?? []), "--argv0"] },
+      ],
+    });
+    expect(result.effective).toEqual({ static: true, text: "/usr/bin/printf" });
+    expect(result.chainIndices).toEqual([0, 3]);
+  });
+
   it("honors an explicit lone-dash flag with the env assignment grammar", () => {
     // A Bash relay that shifts the two flags invokes printf with the remaining arguments.
     const result = resolve('relay - -i /usr/bin/printf "%s\\n" OK', {
@@ -134,20 +171,20 @@ describe("utility assignment operands", () => {
   );
 
   it("honors an explicit lone-dash flag on a spec derived from GNU env", () => {
-    const env = DEFAULT_TRANSPARENT_WRAPPERS.find(({ names }) =>
-      names.includes("env"),
-    );
-    if (env === undefined) throw new Error("expected a default env spec");
-    const options = {
-      transparentWrappers: [
-        { ...env, names: ["relay"], noArgFlags: ["-", "-i"] },
-      ],
+    const relay = {
+      ...defaultEnvSpec(),
+      names: ["relay"],
+      noArgFlags: ["-", "-i"],
     };
-    const result = resolve('relay - -i /usr/bin/printf "%s\\n" OK', options);
+    const result = resolve('relay - -i /usr/bin/printf "%s\\n" OK', {
+      transparentWrappers: [relay],
+    });
     expect(result.effective).toEqual({ static: true, text: "/usr/bin/printf" });
     expect(result.chainIndices).toEqual([0, 3]);
 
-    const afterOptions = resolve("relay -- - printenv", options);
+    const afterOptions = resolve("relay -- - printenv", {
+      transparentWrappers: [{ ...relay, loneDashEndsOptions: false }],
+    });
     expect(afterOptions.effective).toEqual({ static: true, text: "-" });
     expect(afterOptions.chainIndices).toEqual([0, 2]);
   });

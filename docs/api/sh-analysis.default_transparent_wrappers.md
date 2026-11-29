@@ -6,7 +6,7 @@
 
 `sh-analysis`<!-- -->'s default [WrapperSpec](./sh-analysis.wrapperspec.md) table — every entry's flag/operand handling is hand-derived from that wrapper's own manual page (or, for shell builtins, the Bash Reference Manual/POSIX Shell &amp; Utilities volume), cited per entry below, and cross-checked empirically against the real utility where one was locally available (GNU coreutils `env`<!-- -->/`nice` directly; `sudo` via `sudo -h`<!-- -->'s usage/option summary only — never executed, per this package's "facts only" posture and basic safety hygiene). This table is \*data\*, not policy: it names no "dangerous" commands, makes no safety judgment, and a caller can freely replace or extend it via [ResolveArgv0Options.transparentWrappers](./sh-analysis.resolveargv0options.transparentwrappers.md) under the same explicit grammar contract.
 
-The GNU `env` entry consumes one leading `-` after option scanning (including after `--`<!-- -->), then scans assignments followed by the utility. This operand rule belongs to the default entry. The `'env'` assignment grammar alone governs assignment scanning.
+The GNU `env` entry enables [WrapperSpec.loneDashEndsOptions](./sh-analysis.wrapperspec.lonedashendsoptions.md)<!-- -->. It consumes one leading `-` after any options (including `--`<!-- -->), then scans assignments followed by the utility.
 
 Frozen (including each entry object and its own array/regexp fields) so immutability of this shared, module-scoped table is a contract, not just a convention any importer happens to honor. Per-call wrapper options are separate values and cannot mutate these shared defaults.
 
