@@ -4,7 +4,11 @@
  * sudo parse_args.c; no command in these fixtures is executed.
  */
 import { describe, expect, it } from "vitest";
-import { enumerateCommands, resolveArgv0 } from "../../src/index.js";
+import {
+  DEFAULT_TRANSPARENT_WRAPPERS,
+  enumerateCommands,
+  resolveArgv0,
+} from "../../src/index.js";
 import type {
   Argv0Resolution,
   ResolveArgv0Options,
@@ -98,6 +102,54 @@ describe("utility assignment operands", () => {
     const result = resolve(source);
     expect(result.chainIndices).toEqual([0, index]);
     expect(result.effective).toEqual({ static: true, text: command });
+  });
+
+  it("honors an explicit lone-dash flag with the env assignment grammar", () => {
+    // A Bash relay that shifts the two flags invokes printf with the remaining arguments.
+    const result = resolve('relay - -i /usr/bin/printf "%s\\n" OK', {
+      transparentWrappers: [
+        {
+          names: ["relay"],
+          assignmentOperands: "env",
+          noArgFlags: ["-", "-i"],
+        },
+      ],
+    });
+    expect(result.effective).toEqual({ static: true, text: "/usr/bin/printf" });
+    expect(result.chainIndices).toEqual([0, 3]);
+  });
+
+  it.each([
+    ["relay - printenv", 1],
+    ["relay -- - printenv", 2],
+  ])(
+    "%s treats a lone dash as the utility without a dash rule",
+    (source, index) => {
+      const result = resolve(source, {
+        transparentWrappers: [{ names: ["relay"], assignmentOperands: "env" }],
+      });
+      expect(result.effective).toEqual({ static: true, text: "-" });
+      expect(result.chainIndices).toEqual([0, index]);
+    },
+  );
+
+  it("honors an explicit lone-dash flag on a spec derived from GNU env", () => {
+    const env = DEFAULT_TRANSPARENT_WRAPPERS.find(({ names }) =>
+      names.includes("env"),
+    );
+    if (env === undefined) throw new Error("expected a default env spec");
+    const options = {
+      transparentWrappers: [
+        { ...env, names: ["relay"], noArgFlags: ["-", "-i"] },
+      ],
+    };
+    const result = resolve('relay - -i /usr/bin/printf "%s\\n" OK', options);
+    expect(result.effective).toEqual({ static: true, text: "/usr/bin/printf" });
+    expect(result.chainIndices).toEqual([0, 3]);
+
+    const afterOptions = resolve("relay -- - printenv", options);
+    expect(afterOptions.effective).toEqual({ static: true, text: "-" });
+    expect(afterOptions.chainIndices).toEqual([0, 2]);
   });
 
   it("env split-string remains unresolved while option parsing is active", () => {

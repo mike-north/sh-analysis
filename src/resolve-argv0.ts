@@ -83,12 +83,10 @@ export interface WrapperSpec {
    *
    * - `'shell-identifier'`: the ASCII `NAME=value` rule before `--`;
    *   options may resume after an assignment.
-   * - `'env'`: after options (including `--`), consume at most one lone `-`
-   *   as GNU `env`'s legacy equivalent of `-i`, then consume words containing
-   *   `=`. A lone `-` in that first operand position or the first assignment
-   *   ends option scanning permanently. Empty names (`=value`) produce
-   *   `'ambiguous-assignment'` because GNU/glibc and BSD differ on whether
-   *   they can be installed in the environment.
+   * - `'env'`: after options, consume words containing `=` (including after
+   *   `--`). The first assignment ends option scanning permanently. Empty
+   *   names (`=value`) produce `'ambiguous-assignment'` because GNU/glibc
+   *   and BSD differ on whether they can be installed in the environment.
    * - `'sudo'`: before `--`, consume words containing `=` unless they start
    *   with `/` or `=`; option scanning may resume after each assignment.
    *
@@ -166,6 +164,14 @@ export interface WrapperSpec {
   readonly positionalOperandsBeforeCommand?: number;
 }
 
+/** Internal opt-in for GNU env's leading dash operand, independent of assignment grammar. */
+const LEGACY_DASH_OPERAND = Symbol("legacyDashOperand");
+
+/** Marks a default entry without transferring its private operand rule to copies of the spec. */
+function withLegacyDashOperand(spec: WrapperSpec): WrapperSpec {
+  return Object.defineProperty(spec, LEGACY_DASH_OPERAND, { value: true });
+}
+
 /**
  * `sh-analysis`'s default {@link WrapperSpec} table — every entry's
  * flag/operand handling is hand-derived from that wrapper's own manual
@@ -178,6 +184,11 @@ export interface WrapperSpec {
  * "dangerous" commands, makes no safety judgment, and a caller can freely
  * replace or extend it via {@link ResolveArgv0Options.transparentWrappers}
  * under the same explicit grammar contract.
+ *
+ * The GNU `env` entry consumes one leading `-` after option scanning
+ * (including after `--`), then scans assignments followed by the utility.
+ * This operand rule belongs to the default entry. The `'env'` assignment
+ * grammar alone governs assignment scanning.
  *
  * Frozen (including each entry object and its own array/regexp fields) so
  * immutability of this shared, module-scoped table is a contract, not just
@@ -242,7 +253,7 @@ export const DEFAULT_TRANSPARENT_WRAPPERS: readonly WrapperSpec[] = deepFreeze([
   // utility are `env`'s own environment-setting mechanism (distinct from
   // `CallExpr.Assigns`). `-S`/`--split-string` is deliberately *not* an
   // `argFlags` entry — see `unresolvableFlags` below.
-  {
+  withLegacyDashOperand({
     names: ["env"],
     // GNU env v9.8 src/env.c and FreeBSD releng/14.3 usr.bin/env/env.c
     // scan strchr(word, '=') after getopt; options never resume afterward.
@@ -262,7 +273,7 @@ export const DEFAULT_TRANSPARENT_WRAPPERS: readonly WrapperSpec[] = deepFreeze([
     // word happens to follow) would be a guess, not a fact. `resolveArgv0`
     // stops here with `reason: 'embedded-command'` instead.
     unresolvableFlags: ["-S", "--split-string"],
-  },
+  }),
 
   // `nohup utility [argument...]` — POSIX `nohup`. No documented options
   // besides the utility itself; the word right after `nohup` is always
@@ -920,10 +931,12 @@ type AdvanceResult =
  * `--` for every wrapper here. A wrapper's mandatory positional operand
  * (e.g. `timeout`'s `DURATION`) is a distinct, non-flag concept and is
  * still consumed normally after `--` — only *flag* recognition stops.
- * Assignment recognition follows the explicit grammar: `env` scans
- * assignments after `--`, after its initial lone `-`, or as the first
- * non-option operands. `sudo` and the shell-identifier grammar recognize
- * assignments only before `--` and allow later options.
+ * A model with the legacy dash operand rule skips one initial `-` after
+ * `--` or after all declared flag rules have been tried. Assignment
+ * recognition follows the explicit grammar: `env` scans assignments
+ * after option scanning and ends option scanning at its first assignment.
+ * `sudo` and the shell-identifier grammar recognize assignments only
+ * before `--` and allow later options.
  */
 function advancePastWrapperOperands(
   site: CommandSite,
@@ -949,14 +962,11 @@ function advancePastWrapperOperands(
     if (text === undefined) {
       return { kind: "next", index };
     }
-    if (
-      !optionsEnded &&
-      (text === "--" || (assignmentGrammar === "env" && text === "-"))
-    ) {
+    if (!optionsEnded && text === "--") {
       optionsEnded = true;
       index += 1;
       // GNU env checks for a lone dash once after getopt, even after `--`.
-      if (text === "--" && assignmentGrammar === "env") {
+      if (Object.hasOwn(spec, LEGACY_DASH_OPERAND)) {
         const operand = argv.at(index);
         if (operand?.static === true && operand.text === "-") {
           index += 1;
@@ -1041,6 +1051,11 @@ function advancePastWrapperOperands(
       }
       if (clusterMatch === "two") {
         index += 2;
+        continue;
+      }
+      if (text === "-" && Object.hasOwn(spec, LEGACY_DASH_OPERAND)) {
+        optionsEnded = true;
+        index += 1;
         continue;
       }
       // A flag-shaped word this wrapper doesn't recognize is checked

@@ -6,7 +6,7 @@
 
 Assignment-operand scanning grammar, independent of the wrapper's name. Each preset defines both which words are assignments and where option scanning stops; it does not model the utility's other options.
 
-- `'shell-identifier'`<!-- -->: the ASCII `NAME=value` rule before `--`<!-- -->; options may resume after an assignment. - `'env'`<!-- -->: after options (including `--`<!-- -->), consume at most one lone `-` as GNU `env`<!-- -->'s legacy equivalent of `-i`<!-- -->, then consume words containing `=`<!-- -->. A lone `-` in that first operand position or the first assignment ends option scanning permanently. Empty names (`=value`<!-- -->) produce `'ambiguous-assignment'` because GNU/glibc and BSD differ on whether they can be installed in the environment. - `'sudo'`<!-- -->: before `--`<!-- -->, consume words containing `=` unless they start with `/` or `=`<!-- -->; option scanning may resume after each assignment.
+- `'shell-identifier'`<!-- -->: the ASCII `NAME=value` rule before `--`<!-- -->; options may resume after an assignment. - `'env'`<!-- -->: after options, consume words containing `=` (including after `--`<!-- -->). The first assignment ends option scanning permanently. Empty names (`=value`<!-- -->) produce `'ambiguous-assignment'` because GNU/glibc and BSD differ on whether they can be installed in the environment. - `'sudo'`<!-- -->: before `--`<!-- -->, consume words containing `=` unless they start with `/` or `=`<!-- -->; option scanning may resume after each assignment.
 
 Active option parsing always takes precedence over utility assignments: `--unset=NAME` is an option, whereas `env A=1 --unset=NAME cmd` treats that same word as an assignment. Omission means no assignment-operand grammar is assumed for this wrapper.
 
