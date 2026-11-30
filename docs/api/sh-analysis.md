@@ -79,17 +79,26 @@ Description
 </th></tr></thead>
 <tbody><tr><td>
 
-[enumerateCommands(root)](./sh-analysis.enumeratecommands.md)
+[describeWord(word, options)](./sh-analysis.describeword.md)
 
 </td><td>
 
-Observes represented command invocations (`CallExpr`<!-- -->) reachable from `root`<!-- -->, with its resolved words ([resolveWord()](./sh-analysis.resolveword.md)<!-- -->) and the path used to reach it ([CommandContext](./sh-analysis.commandcontext.md)<!-- -->). Descends everywhere a command can occur: statement lists, both sides of `&&`<!-- -->/`||`<!-- -->/pipelines, subshells/blocks, if/case branches \*and\* conditions, loop bodies \*and\* conditions, function bodies, background/negated/coproc statements, and — critically — `CmdSubst`<!-- -->/`ProcSubst` nested inside words, wherever those words occur (arguments, redirection targets, case subjects/patterns, loop word lists, assignment values, test/arithmetic operands, …), not only inside `CallExpr.Args`<!-- -->.
+Observes the exact resolution, field bounds and literal edges of a syntax word. Bounds concern successful expansion. Native Zsh assumes scalar parameters unless the syntax signals a list and assumes SH\_WORD\_SPLIT and GLOB\_SUBST off. Brace counts assume brace expansion enabled in supporting shells. With filename generation enabled, a syntactic glob can disappear under nullglob or match arbitrarily many paths. Unbounded cases retain no literal edge guarantees.
+
+</td></tr>
+<tr><td>
+
+[enumerateCommands(root, options)](./sh-analysis.enumeratecommands.md)
+
+</td><td>
+
+Observes represented command invocations (`CallExpr`<!-- -->) reachable from `root`<!-- -->, with its resolved words ([describeWord()](./sh-analysis.describeword.md)<!-- -->) and the path used to reach it ([CommandContext](./sh-analysis.commandcontext.md)<!-- -->). Descends everywhere a command can occur: statement lists, both sides of `&&`<!-- -->/`||`<!-- -->/pipelines, subshells/blocks, if/case branches \*and\* conditions, loop bodies \*and\* conditions, function bodies, background/negated/coproc statements, and — critically — `CmdSubst`<!-- -->/`ProcSubst` nested inside words, wherever those words occur (arguments, redirection targets, case subjects/patterns, loop word lists, assignment values, test/arithmetic operands, …), not only inside `CallExpr.Args`<!-- -->.
 
 An assignment-only `CallExpr` (`FOO=bar`<!-- -->, `args` empty) has no first word to resolve and is not itself a command invocation — no program runs — so it produces no [CommandSite](./sh-analysis.commandsite.md)<!-- -->; any command substitution nested in its assigned value (`FOO=$(sub)`<!-- -->) is still found and reported.
 
 `commands` are sorted by source position (`nodePos(node).Offset`<!-- -->), so nested command substitutions and out-of-structural-order redirection targets still come back in source order regardless of traversal order.
 
-Facts only, matching [resolveWord()](./sh-analysis.resolveword.md)<!-- -->'s posture: no safety verdict, no command/wrapper allowlist or denylist, no dataflow. A statically unknown `argv0` (`static: false`<!-- -->) is a normal, expected result.
+Facts only, matching [describeWord()](./sh-analysis.describeword.md)<!-- -->'s posture: no safety verdict, no command/wrapper allowlist or denylist, no dataflow. A statically unknown `argv0` (`static: false`<!-- -->) is a normal, expected result.
 
 A long \*linear\* chain — `|`<!-- -->/`|&`<!-- -->/`&&`<!-- -->/`||` of any realistic length — is traversed iteratively and never risks a stack overflow or trips the nesting-depth guard below, regardless of how many stages/links it has.
 
@@ -172,7 +181,7 @@ Represented command sites and interpretation limits observed in one syntax subtr
 
 </td><td>
 
-One place in the tree representing a simple-command invocation — a `CallExpr` node, together with its resolved words and the path used to reach it. Facts only, matching [resolveWord()](./sh-analysis.resolveword.md)<!-- -->'s posture: no safety verdict, no hardcoded command/wrapper list. A dynamic (`static: false`<!-- -->) `argv0` is a normal, expected result — not an error and not itself reported as "unknown"/"unsafe".
+One place in the tree representing a simple-command invocation — a `CallExpr` node, together with its resolved words and the path used to reach it. Facts only, matching [describeWord()](./sh-analysis.describeword.md)<!-- -->'s posture: no safety verdict, no hardcoded command/wrapper list. A dynamic (`static: false`<!-- -->) `argv0` is a normal, expected result — not an error and not itself reported as "unknown"/"unsafe".
 
 </td></tr>
 <tr><td>
@@ -201,6 +210,15 @@ This shape may grow new optional fields in a \*\*minor\*\* release; existing fie
 </td></tr>
 <tr><td>
 
+[EnumerateCommandsOptions](./sh-analysis.enumeratecommandsoptions.md)
+
+</td><td>
+
+Options for observing words at all represented command sites.
+
+</td></tr>
+<tr><td>
+
 [ResolveArgv0Options](./sh-analysis.resolveargv0options.md)
 
 </td><td>
@@ -214,7 +232,16 @@ Options accepted by [resolveArgv0()](./sh-analysis.resolveargv0.md)<!-- -->.
 
 </td><td>
 
-Options controlling expansion detection and escape decoding in [resolveWord()](./sh-analysis.resolveword.md)<!-- -->.
+Options controlling word observations and escape decoding.
+
+</td></tr>
+<tr><td>
+
+[WordFacts](./sh-analysis.wordfacts.md)
+
+</td><td>
+
+Exact resolution and additional guarantees about the fields produced by a word.
 
 </td></tr>
 <tr><td>

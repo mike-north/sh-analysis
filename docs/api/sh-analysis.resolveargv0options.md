@@ -33,6 +33,23 @@ Description
 </th></tr></thead>
 <tbody><tr><td>
 
+[dialect?](./sh-analysis.resolveargv0options.dialect.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+NonNullable&lt;[ResolveWordOptions](./sh-analysis.resolvewordoptions.md)<!-- -->\["dialect"\]&gt;
+
+</td><td>
+
+_(Optional)_ Re-observe represented argument words using these expansion rules. Omission uses the site's existing resolutions.
+
+</td></tr>
+<tr><td>
+
 [embeddedCommandInterpreters?](./sh-analysis.resolveargv0options.embeddedcommandinterpreters.md)
 
 </td><td>

@@ -92,7 +92,7 @@ export type WordResolution =
     };
 
 /**
- * Options controlling expansion detection and escape decoding in {@link resolveWord}.
+ * Options controlling word observations and escape decoding.
  *
  * @public
  */
@@ -108,8 +108,8 @@ export interface ResolveWordOptions {
    * - `'assignment-value'` — the value side of a shell assignment (e.g.
    *   the `/foo:~/bar` in `PATH=/foo:~/bar`). Bash additionally expands an
    *   unquoted tilde immediately following an unquoted colon in the value.
-   *   Zsh can also expand a tilde after a backslash-escaped colon or before
-   *   a quoted or escaped slash. This context accounts for both shells.
+   *   POSIX sh and mksh follow the same rule for unquoted colons. Zsh can
+   *   also expand a tilde after an escaped colon or before a quoted or escaped slash.
    *
    * Both positions also establish the escape rules for top-level `Lit` parts.
    * With the option omitted, either position can trigger a tilde result, and
@@ -120,6 +120,13 @@ export interface ResolveWordOptions {
    * @see https://zsh.sourceforge.io/Doc/Release/Expansion.html#Filename-Expansion
    */
   readonly context?: "command-argument" | "assignment-value";
+  /**
+   * Shell expansion rules to assume. Bash means normal, non-POSIX mode.
+   * Zsh means native defaults, including SH_WORD_SPLIT and GLOB_SUBST off.
+   * POSIX follows dash for behavior outside the standard and skips brace
+   * expansion. An omitted dialect uses the conservative cross-shell rules.
+   */
+  readonly dialect?: "posix" | "bash" | "mksh" | "zsh";
   /**
    * Whether to check literal text for filename generation. Defaults to
    * `true`, which covers possible Zsh pattern groups and glob qualifiers
@@ -150,56 +157,86 @@ interface PartFail {
 /** Internal resolution preserves the first reason text cannot be determined. */
 type PartResult = PartOk | PartFail;
 
+/** Immediate quoting context for interpreting syntax-provided Lit text. @internal */
+export type WordQuoting = "unquoted" | "dblquoted" | "unknown";
+
+/** A possible tilde prefix starts at this character of a syntax-provided Lit. @internal */
+export interface TildeStart {
+  readonly part: number;
+  readonly offset: number;
+  readonly assignment: boolean;
+}
+
 /**
- * Finds eligible tildes in assignment values and assignment-shaped arguments.
- * A nonzero offset skips a command operand's assignment prefix in the
- * first literal and permits a tilde immediately after the equals.
+ * Observes possible tilde prefixes within the word's literal parts.
+ * Ordinary arguments expand only a leading tilde. Bash also treats
+ * assignment-shaped arguments as assignments in normal mode. Zsh's
+ * assignment-value rules allow escaped colons and quoted or escaped slashes.
  *
- * Bash command arguments require an unquoted preceding colon and an unquoted
- * prefix through the end of the word or until an unquoted slash or colon.
- * Assignment values also allow Zsh's treatment of a backslash-escaped
- * preceding colon and a quoted or escaped slash. Adjacent literal parts
- * share the prefix state.
+ * @internal
  */
-function hasAssignmentValueTilde(
+export function wordTildes(
   parts: readonly Node[],
-  firstPartOffset: number,
-  requireUnquotedPrefix: boolean,
-): boolean {
-  let followsDelimiter = firstPartOffset > 0;
-  let inTildePrefix = false;
-  let i = firstPartOffset;
-  for (const part of parts) {
+  options?: ResolveWordOptions,
+): readonly TildeStart[] {
+  const first = parts.at(0);
+  const starts: TildeStart[] = [];
+  if (
+    first?.Type === "Lit" &&
+    typeof first.Value === "string" &&
+    first.Value.startsWith("~")
+  ) {
+    starts.push({ part: 0, offset: 0, assignment: false });
+  }
+
+  const { context, dialect } = options ?? {};
+  const assignmentPrefix =
+    context !== "assignment-value" &&
+    (dialect === undefined || dialect === "bash")
+      ? scalarAssignmentPrefix(first)
+      : undefined;
+  if (context === "command-argument" && assignmentPrefix === undefined)
+    return starts;
+
+  const zshAssignment =
+    context !== "command-argument" &&
+    (dialect === undefined || dialect === "zsh");
+  let i = assignmentPrefix?.length ?? 0;
+  let followsDelimiter = i > 0;
+  let pending: TildeStart | undefined;
+  for (const [index, part] of parts.entries()) {
     if (part.Type !== "Lit") {
       followsDelimiter = false;
-      inTildePrefix = false;
+      pending = undefined;
       continue;
     }
     const raw = part.Value;
-    if (typeof raw !== "string") {
-      return false;
-    }
+    if (typeof raw !== "string") return starts;
+
     while (i < raw.length) {
       const ch = raw[i];
       if (ch === "\\" && i + 1 < raw.length) {
-        followsDelimiter = !requireUnquotedPrefix && raw[i + 1] === ":";
-        inTildePrefix = false;
+        followsDelimiter = zshAssignment && raw[i + 1] === ":";
+        pending = undefined;
         i += 2;
         continue;
       }
-      if (inTildePrefix && (ch === "/" || ch === ":")) {
-        return true;
+      if (pending && (ch === "/" || ch === ":")) {
+        starts.push(pending);
+        pending = undefined;
       }
       if (followsDelimiter && ch === "~") {
-        if (!requireUnquotedPrefix) return true;
-        inTildePrefix = true;
+        const start = { part: index, offset: i, assignment: true };
+        if (zshAssignment) starts.push(start);
+        else pending = start;
       }
       followsDelimiter = ch === ":";
       i += 1;
     }
     i = 0;
   }
-  return inTildePrefix;
+  if (pending) starts.push(pending);
+  return starts;
 }
 
 /** Identifies the scalar assignment prefix represented in the leading literal. */
@@ -225,8 +262,9 @@ function scalarAssignmentPrefix(first: Node | undefined): string | undefined {
  * to the scan — `SglQuoted`/`DblQuoted` text is fully quoted and never
  * glob-significant (`a'['bc']'d`'s brackets are both quoted, so it stays
  * literal).
+ * @internal
  */
-function hasUnquotedBracketExpression(parts: readonly Node[]): boolean {
+export function hasUnquotedBracketExpression(parts: readonly Node[]): boolean {
   let brackets = "";
   for (const part of parts) {
     if (part.Type !== "Lit") {
@@ -244,11 +282,12 @@ function hasUnquotedBracketExpression(parts: readonly Node[]): boolean {
   return brackets.includes("]", openIndex + 1);
 }
 
-/** Interprets one fragment within its quoting and filename-generation context. */
-function resolvePart(
+/** Interprets one fragment within its quoting and filename-generation context. @internal */
+export function resolvePart(
   part: Node,
-  quoting: "unquoted" | "dblquoted" | "unknown",
+  quoting: WordQuoting,
   filenameGeneration = true,
+  dialect?: ResolveWordOptions["dialect"],
 ): PartResult {
   switch (part.Type) {
     case "TypedNil":
@@ -261,7 +300,10 @@ function resolvePart(
       if (quoting === "dblquoted") {
         return { ok: true, text: decodeDblQuotedLit(raw) };
       }
-      const { text, hasGlob } = decodeUnquotedLit(raw);
+      const { text, hasGlob } = decodeUnquotedLit(
+        raw,
+        dialect === undefined || dialect === "zsh",
+      );
       if (filenameGeneration && hasGlob) {
         return { ok: false, reason: "glob" };
       }
@@ -281,7 +323,14 @@ function resolvePart(
       // v3.13.1's `syntax.SglQuoted.Dollar bool`); plain single-quoted
       // text ('...') never has any escapes interpreted at all.
       if (part.Dollar) {
-        return decodeAnsiCString(raw);
+        const decoded = decodeAnsiCString(raw);
+        // Explicit Bash mode leaves the encoding of non-ASCII ANSI-C
+        // text open. The context-free API preserves literal multibyte text.
+        return dialect === "bash" &&
+          decoded.ok &&
+          /[^\x00-\x7f]/u.test(decoded.text)
+          ? { ok: false, reason: "locale" }
+          : decoded;
       }
       return { ok: true, text: raw };
     }
@@ -301,7 +350,12 @@ function resolvePart(
       }
       let text = "";
       for (const inner of nodeArray(part.Parts)) {
-        const result = resolvePart(inner, "dblquoted");
+        const result = resolvePart(
+          inner,
+          "dblquoted",
+          filenameGeneration,
+          dialect,
+        );
         if (!result.ok) {
           return result;
         }
@@ -370,8 +424,16 @@ export function resolveWord(
       `resolveWord expects a "Word" node, got "${word.Type}"`,
     );
   }
+  return resolveObservedWord(word, options);
+}
+
+/** Resolves text using the same brace observation that can also supply word facts. @internal */
+export function resolveObservedWord(
+  word: Extract<Node, { Type: "Word" }>,
+  options?: ResolveWordOptions,
+  braces?: ReturnType<typeof observeBraces>,
+): WordResolution {
   // A nil slice is an empty word; a nil element is a missing semantic fragment.
-  // Omitting a fragment would invent a different command name.
   if (word.Parts?.includes(null)) {
     return { static: false, reason: "unsupported" };
   }
@@ -379,43 +441,30 @@ export function resolveWord(
   if (parts.length === 0) {
     return { static: true, text: "" };
   }
-  const braces = observeBraces(word);
+  braces ??= observeBraces(word, options?.dialect !== "posix");
   if (braces === "unsupported") {
     return { static: false, reason: "unsupported" };
   }
   if (braces) {
     return { static: false, reason: "brace" };
   }
-  // `parts.length === 0` returned above, so `parts[0]` is a real element.
-  const first = parts[0];
-  if (
-    first.Type === "Lit" &&
-    typeof first.Value === "string" &&
-    first.Value.startsWith("~")
-  ) {
-    return { static: false, reason: "tilde" };
-  }
-  const context = options?.context;
-  const assignmentPrefix =
-    context === "assignment-value" ? undefined : scalarAssignmentPrefix(first);
-  if (
-    (assignmentPrefix !== undefined || context !== "command-argument") &&
-    hasAssignmentValueTilde(
-      parts,
-      assignmentPrefix?.length ?? 0,
-      context === "command-argument",
-    )
-  ) {
+  if (wordTildes(parts, options).length > 0) {
     return { static: false, reason: "tilde" };
   }
   const filenameGeneration = options?.filenameGeneration !== false;
   if (filenameGeneration && hasUnquotedBracketExpression(parts)) {
     return { static: false, reason: "glob" };
   }
+  const context = options?.context;
   const quoting = context === undefined ? "unknown" : "unquoted";
   let text = "";
   for (const part of parts) {
-    const result = resolvePart(part, quoting, filenameGeneration);
+    const result = resolvePart(
+      part,
+      quoting,
+      filenameGeneration,
+      options?.dialect,
+    );
     if (!result.ok) {
       return { static: false, reason: result.reason };
     }
@@ -436,19 +485,20 @@ export function resolveWord(
  */
 export function singleFieldAssignmentPrefix(
   word: Node | null | undefined,
+  dialect?: ResolveWordOptions["dialect"],
 ): string | undefined {
   if (word?.Type !== "Word" || word.Parts?.includes(null)) return undefined;
   const parts = nodeArray(word.Parts);
   const prefix = scalarAssignmentPrefix(parts[0]);
   if (
     prefix === undefined ||
-    observeBraces(word) !== false ||
+    observeBraces(word, dialect !== "posix") !== false ||
     hasUnquotedBracketExpression(parts)
   ) {
     return undefined;
   }
   for (const part of parts) {
-    const result = resolvePart(part, "unquoted");
+    const result = resolvePart(part, "unquoted", true, dialect);
     if (
       !result.ok &&
       !(part.Type === "SglQuoted" && part.Dollar && result.reason === "locale")

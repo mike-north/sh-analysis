@@ -4,7 +4,7 @@ import type { Word } from "sh-ast";
 import { ShAnalyzeResourceError } from "./errors.js";
 
 /** Potential expansion is distinct from inability to trust escape or input interpretation. @internal */
-export type BraceObservation = boolean | "unsupported";
+export type BraceObservation = Word | false | "unsupported";
 
 /** Exact observed V8 stack refusal; other RangeError messages are not this known copy failure. */
 const COPY_STACK_EXHAUSTION_MESSAGE = "Maximum call stack size exceeded";
@@ -34,7 +34,7 @@ function copyWordForBraceObservation(word: Word): Word {
  * Current content is observed each time so edits cannot be hidden by an identity cache.
  * @internal
  */
-export function observeBraces(word: Word): BraceObservation {
+export function observeBraces(word: Word, enabled = true): BraceObservation {
   let candidate = false;
   let escaped = false;
   let escapeCrossesPart = false;
@@ -59,7 +59,7 @@ export function observeBraces(word: Word): BraceObservation {
   if (escapeCrossesPart) {
     return "unsupported";
   }
-  if (!candidate) {
+  if (!enabled || !candidate) {
     return false;
   }
   if (escaped) {
@@ -75,5 +75,7 @@ export function observeBraces(word: Word): BraceObservation {
     throw error;
   }
   // SplitBraces' boolean reports processing, not necessarily a resulting BraceExp.
-  return observed.Parts?.some((part) => part?.Type === "BraceExp") ?? false;
+  return observed.Parts?.some((part) => part?.Type === "BraceExp")
+    ? observed
+    : false;
 }

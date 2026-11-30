@@ -17,9 +17,8 @@
  */
 
 /**
- * Unescaped characters that can have glob meaning in a literal word part:
- * `*` (any string), `?` (any single character), and `(` (a possible Zsh
- * pattern group or glob qualifier). Bracket expressions
+ * Unescaped characters with glob meaning across dialects: `*` and `?`.
+ * Zsh pattern groups and qualifiers are enabled separately. Bracket expressions
  * (`[...]`) are handled separately by {@link decodeUnquotedLit}'s
  * `brackets` output, since — per POSIX 2.13.1 and Bash §3.5.8.1 — a lone
  * unquoted `[` is only glob-significant when a later unquoted `]` closes
@@ -28,7 +27,7 @@
  * different, concatenated `Lit` part of the same `Word` (see
  * `resolveWord`'s cross-part bracket scan).
  */
-const GLOB_METACHARACTERS: ReadonlySet<string> = new Set(["*", "?", "("]);
+const GLOB_METACHARACTERS: ReadonlySet<string> = new Set(["*", "?"]);
 
 /** The two characters {@link decodeUnquotedLit} tracks for cross-part bracket-expression detection. */
 const BRACKET_CHARACTERS: ReadonlySet<string> = new Set(["[", "]"]);
@@ -68,7 +67,10 @@ export interface UnquotedLitResult {
  *
  * @internal
  */
-export function decodeUnquotedLit(raw: string): UnquotedLitResult {
+export function decodeUnquotedLit(
+  raw: string,
+  zshPatterns = true,
+): UnquotedLitResult {
   let text = "";
   let hasGlob = false;
   let brackets = "";
@@ -83,7 +85,7 @@ export function decodeUnquotedLit(raw: string): UnquotedLitResult {
       i += 2;
       continue;
     }
-    if (GLOB_METACHARACTERS.has(ch)) {
+    if (GLOB_METACHARACTERS.has(ch) || (zshPatterns && ch === "(")) {
       hasGlob = true;
     }
     if (BRACKET_CHARACTERS.has(ch)) {

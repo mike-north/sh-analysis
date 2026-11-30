@@ -4,7 +4,7 @@
 
 ## ResolveWordOptions interface
 
-Options controlling expansion detection and escape decoding in [resolveWord()](./sh-analysis.resolveword.md)<!-- -->.
+Options controlling word observations and escape decoding.
 
 **Signature:**
 
@@ -47,9 +47,26 @@ Description
 
 _(Optional)_ Which grammar position `word` occupies. Both positions allow tilde expansion at the start of the word.
 
-- `'command-argument'` — a simple-command word. In normal Bash mode, assignment-shaped arguments such as `ARG=~/x` and `ARG=a:~/x` can expand an unquoted tilde after the assignment operator or a colon in the value. Ordinary arguments such as `a:~/x` keep that tilde literal. - `'assignment-value'` — the value side of a shell assignment (e.g. the `/foo:~/bar` in `PATH=/foo:~/bar`<!-- -->). Bash additionally expands an unquoted tilde immediately following an unquoted colon in the value. Zsh can also expand a tilde after a backslash-escaped colon or before a quoted or escaped slash. This context accounts for both shells.
+- `'command-argument'` — a simple-command word. In normal Bash mode, assignment-shaped arguments such as `ARG=~/x` and `ARG=a:~/x` can expand an unquoted tilde after the assignment operator or a colon in the value. Ordinary arguments such as `a:~/x` keep that tilde literal. - `'assignment-value'` — the value side of a shell assignment (e.g. the `/foo:~/bar` in `PATH=/foo:~/bar`<!-- -->). Bash additionally expands an unquoted tilde immediately following an unquoted colon in the value. POSIX sh and mksh follow the same rule for unquoted colons. Zsh can also expand a tilde after an escaped colon or before a quoted or escaped slash.
 
 Both positions also establish the escape rules for top-level `Lit` parts. With the option omitted, either position can trigger a tilde result, and a top-level literal with a backslash can report `'unsupported'` because the enclosing escape rules are unknown.
+
+</td></tr>
+<tr><td>
+
+[dialect?](./sh-analysis.resolvewordoptions.dialect.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+"posix" \| "bash" \| "mksh" \| "zsh"
+
+</td><td>
+
+_(Optional)_ Shell expansion rules to assume. Bash means normal, non-POSIX mode. Zsh means native defaults, including SH\_WORD\_SPLIT and GLOB\_SUBST off. POSIX follows dash for behavior outside the standard and skips brace expansion. An omitted dialect uses the conservative cross-shell rules.
 
 </td></tr>
 <tr><td>

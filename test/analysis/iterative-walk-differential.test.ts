@@ -67,7 +67,19 @@ function observe(run: (root: Node) => unknown, root: Node): unknown {
 /** Old and new agree on `root`, including order and failure. Returns the shared observation. */
 function expectSameOutcome(root: Node): unknown {
   const expected = observe(referenceEnumerateCommands, root);
-  expect(observe(enumerateCommands, root)).toEqual(expected);
+  const actual = observe((node) => {
+    const { commands, uncertainties } = enumerateCommands(node);
+    return {
+      commands: commands.map(
+        ({ node: command, argv0, argv, argvFacts, context }) => {
+          expect(argvFacts.map(({ resolution }) => resolution)).toEqual(argv);
+          return { node: command, argv0, argv, context };
+        },
+      ),
+      uncertainties,
+    };
+  }, root);
+  expect(actual).toEqual(expected);
   return expected;
 }
 

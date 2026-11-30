@@ -42,14 +42,46 @@ is not itself an expansion fact. Caller syntax and positions stay unchanged.
 Escape discrepancies are reported as unsupported rather than repaired with a
 second brace grammar.
 
+## Word facts
+
+`describeWord(word, options)` preserves the exact `resolveWord` result and
+reports all distinct features represented in the word, in the order expansion,
+tilde, glob, brace, locale, unsupported. Substitutions contribute a feature to
+their enclosing word. Commands inside them have their own word observations.
+Prefix and suffix refer to the word's sole possible field after quote removal.
+A basename requires exactly one field and either exact text or a known suffix
+containing the final slash followed by nonempty text.
+
+Field bounds describe successful expansion, with a null maximum for an
+unbounded count. Ordinary quoted expansions retain one field. Quoted list
+forms such as `"$@"` can produce zero or many. Unquoted parameter, command and
+arithmetic substitutions can split, including numeric output when Bash's
+`IFS` contains digits. Native Zsh assumes `SH_WORD_SPLIT` and `GLOB_SUBST` are
+off, and the scalar bound assumes a scalar value unless the syntax indicates
+list expansion. A literal fragment can keep a field present. Bash's
+`nullglob` can still remove it when unquoted expansion supplies a pattern.
+`filenameGeneration: false` suppresses filename generation in the bound.
+
+Literal brace lists use the binding's alternatives with brace expansion
+enabled. An omitted dialect includes the literal POSIX field in its bound.
+Dynamic alternatives and sequences retain wider bounds. POSIX mode skips brace
+expansion and follows dash for shell-specific behavior. Bash mode assumes
+normal mode and expands assignment-shaped command arguments. POSIX,
+mksh and Zsh leave these command arguments literal. In actual assignment
+values, Zsh also recognizes escaped colons and quoted or escaped slashes.
+An omitted dialect keeps the existing cross-shell resolution behavior.
+Explicit Bash mode conservatively classifies non-ASCII ANSI-C text as
+locale-dependent. A bare tilde can disappear with an empty `HOME` in dash and
+mksh.
+
 ## Command inventory
 
-`enumerateCommands(root)` returns a `CommandInventory`:
+`enumerateCommands(root, options?)` returns a `CommandInventory`:
 
 ```ts
-const inventory = enumerateCommands(file);
+const inventory = enumerateCommands(file, { dialect: "bash" });
 for (const site of inventory.commands) {
-  // Command-node identity, argument indices and context are retained.
+  // site.argvFacts and site.argv share the original argument indices.
 }
 for (const uncertainty of inventory.uncertainties) {
   // The consumer decides how incomplete interpretation affects its own policy.

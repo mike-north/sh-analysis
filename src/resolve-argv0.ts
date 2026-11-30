@@ -7,8 +7,8 @@ import { ShAnalyzeInvalidWrapperSpecError } from "./errors.js";
 import { deepFreeze } from "./deep-freeze.js";
 import { nodeArray } from "./node-helpers.js";
 import type { CommandSite } from "./enumerate-commands.js";
-import { singleFieldAssignmentPrefix } from "./resolve-word.js";
-import type { WordResolution } from "./resolve-word.js";
+import { resolveWord, singleFieldAssignmentPrefix } from "./resolve-word.js";
+import type { ResolveWordOptions, WordResolution } from "./resolve-word.js";
 
 /**
  * A data-only description of one "transparent wrapper" — a command whose
@@ -597,6 +597,12 @@ export const DEFAULT_EMBEDDED_COMMAND_INTERPRETERS: readonly EmbeddedCommandInte
  */
 export interface ResolveArgv0Options {
   /**
+   * Re-observe represented argument words using these expansion rules.
+   * Omission uses the site's existing resolutions.
+   */
+  readonly dialect?: NonNullable<ResolveWordOptions["dialect"]>;
+
+  /**
    * The transparent-wrapper table to follow. Defaults to
    * {@link DEFAULT_TRANSPARENT_WRAPPERS}. Pass a replacement array to drop
    * a default entry entirely (that wrapper is then treated as an ordinary,
@@ -941,10 +947,11 @@ type AdvanceResult =
  */
 function advancePastWrapperOperands(
   site: CommandSite,
+  argv: readonly WordResolution[],
   startIndex: number,
   spec: WrapperSpec,
+  dialect: ResolveArgv0Options["dialect"],
 ): AdvanceResult {
-  const { argv } = site;
   let index = startIndex;
   let positionalSeen = 0;
   let optionsEnded = false;
@@ -958,7 +965,7 @@ function advancePastWrapperOperands(
       : assignmentGrammar !== undefined &&
           (assignmentGrammar === "env" || !optionsEnded) &&
           (word.reason === "tilde" || word.reason === "locale")
-        ? singleFieldAssignmentPrefix(site.node.Args?.[index])
+        ? singleFieldAssignmentPrefix(site.node.Args?.[index], dialect)
         : undefined;
     if (text === undefined) {
       return { kind: "next", index };
@@ -1585,7 +1592,16 @@ export function resolveArgv0(
     }
   }
   const assignmentsSkipped = nodeArray(site.node.Assigns).length;
-  const argv = site.argv;
+  const dialect = options?.dialect;
+  const argv =
+    dialect === undefined
+      ? site.argv
+      : site.argv.map((resolution, index) => {
+          const word = site.node.Args?.[index];
+          return word
+            ? resolveWord(word, { context: "command-argument", dialect })
+            : resolution;
+        });
   const chain: Argv0ChainWord[] = [];
   // Provenance is captured at discovery, so repeated text and skipped operands are unambiguous.
   const chainIndices: number[] = [];
@@ -1622,7 +1638,13 @@ export function resolveArgv0(
       }
       break;
     }
-    const result = advancePastWrapperOperands(site, index + 1, spec);
+    const result = advancePastWrapperOperands(
+      site,
+      argv,
+      index + 1,
+      spec,
+      dialect,
+    );
     if (result.kind === "truncated") {
       break;
     }

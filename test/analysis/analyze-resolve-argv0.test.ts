@@ -342,6 +342,7 @@ describe("resolveArgv0 — edge cases", () => {
     const emptySite: CommandSite = {
       node,
       argv0: { static: true, text: "" },
+      argvFacts: [],
       argv: [],
       context: [],
     };

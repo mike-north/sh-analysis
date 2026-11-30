@@ -1,0 +1,488 @@
+/** Describes the fields a shell word can produce from its represented syntax. */
+import {
+  AlternateUnset,
+  AlternateUnsetOrNull,
+  DefaultUnset,
+  DefaultUnsetOrNull,
+  OptOn,
+} from "sh-ast";
+import type { Node, ParamExp, Word } from "sh-ast";
+import { observeBraces } from "./brace-observation.js";
+import { decodeUnquotedLit } from "./decode-lit.js";
+import { nodeArray } from "./node-helpers.js";
+import {
+  hasUnquotedBracketExpression,
+  resolveObservedWord,
+  resolvePart,
+  wordTildes,
+} from "./resolve-word.js";
+import type {
+  ResolveWordOptions,
+  TildeStart,
+  WordQuoting,
+  WordResolution,
+  WordResolutionReason,
+} from "./resolve-word.js";
+
+/** Exact resolution and additional guarantees about the fields produced by a word. @public */
+export interface WordFacts {
+  /** The result of calling `resolveWord` with the same word and options. */
+  readonly resolution: WordResolution;
+  /**
+   * Distinct nonstatic features, in this order: expansion, tilde, glob, brace,
+   * locale, unsupported. Empty exactly when resolution is static. Features
+   * describe the word's own syntax, including value-producing parameter
+   * operands, without descending into commands run by substitutions.
+   */
+  readonly features: readonly WordResolutionReason[];
+  /** Bounds on field count after expansion and empty-field removal. A null maximum is unbounded. */
+  readonly fields: { readonly min: number; readonly max: number | null };
+  /** Literal text at the start of the field after quote removal when at most one can be produced. */
+  readonly knownPrefix: string;
+  /** Literal text at the end of the field after quote removal when at most one can be produced. */
+  readonly knownSuffix: string;
+  /** A nonempty final path component when exactly one field is guaranteed and the component is fixed. */
+  readonly basename:
+    { readonly known: true; readonly text: string } | { readonly known: false };
+  /** Whether the word uses a quote or backslash escape in its own syntax. */
+  readonly quoted: boolean;
+}
+
+/** A stable feature order independent of syntax visitation and resolution precedence. */
+const FEATURE_ORDER = [
+  "expansion",
+  "tilde",
+  "glob",
+  "brace",
+  "locale",
+  "unsupported",
+] as const;
+
+/** The contribution of concatenated word parts before pathname expansion. */
+interface Fragment {
+  /** Whether some part retains a field even if all optional expansions are empty. */
+  required: boolean;
+  /** Whether any part can contribute multiple fields. */
+  many: boolean;
+  /** Whether the full fragment is known, so surrounding literal edges can join it. */
+  exact: boolean;
+  prefix: string;
+  suffix: string;
+}
+
+/** Shared context for observing parts of one word and embedded value-producing operands. */
+interface Observation {
+  readonly options: ResolveWordOptions;
+  readonly features: Set<WordResolutionReason>;
+  quoted: boolean;
+  /** A pattern may come from substituted data even if the syntax contains no glob. */
+  generatedGlob: boolean;
+  /** Missing syntax, unlike an unrepresentable quoted string, prevents a field count. */
+  missing: boolean;
+}
+
+/** Builds a fragment with fixed literal text, optionally retained even when empty. */
+function literal(text: string, required = text.length > 0): Fragment {
+  return { required, many: false, exact: true, prefix: text, suffix: text };
+}
+
+/** Builds a fragment whose text depends on run-time expansion or unknown encoding. */
+function dynamic(required: boolean, many = false): Fragment {
+  return { required, many, exact: false, prefix: "", suffix: "" };
+}
+
+/** Concatenation joins adjacent fields and preserves the outside literal edges. */
+function append(left: Fragment, right: Fragment): Fragment {
+  return {
+    required: left.required || right.required,
+    many: left.many || right.many,
+    exact: left.exact && right.exact,
+    prefix: left.exact ? left.prefix + right.prefix : left.prefix,
+    suffix: right.exact ? left.suffix + right.suffix : right.suffix,
+  };
+}
+
+/** Value operands can themselves expand to a list, including inside double quotes. */
+function valueOperand(part: ParamExp): Word | null {
+  switch (part.Exp?.Op) {
+    case AlternateUnset:
+    case AlternateUnsetOrNull:
+    case DefaultUnset:
+    case DefaultUnsetOrNull:
+      return part.Exp.Word;
+    default:
+      return null;
+  }
+}
+
+/** Explicit list subscripts are represented as a Word with a single unquoted Lit. */
+function listSubscript(part: ParamExp): string | undefined {
+  const index = part.Index;
+  const literal =
+    index?.Type === "Word" && index.Parts?.length === 1 && index.Parts[0];
+  return literal && literal.Type === "Lit" && typeof literal.Value === "string"
+    ? literal.Value
+    : undefined;
+}
+
+/** Parameter bounds account for explicit list forms and Zsh expansion overrides. */
+function parameter(
+  part: ParamExp,
+  quoting: WordQuoting,
+  observation: Observation,
+): Fragment {
+  const quoted = quoting === "dblquoted";
+  const { dialect, filenameGeneration } = observation.options;
+  const zsh = dialect === "zsh";
+  const zshPossible = zsh || dialect === undefined;
+  const operand = valueOperand(part);
+  const value = operand && summarize(operand, quoting, observation);
+  const nested =
+    part.NestedParam &&
+    summarizePart(part.NestedParam, quoting, observation, []);
+  const subscript = listSubscript(part);
+  const special = part.Param?.Value;
+  const explicitSplit = zshPossible && part.Split === OptOn;
+  const explicitGlob = zshPossible && part.GlobSubst === OptOn && !quoted;
+  if (explicitGlob && filenameGeneration !== false)
+    observation.features.add("glob");
+  const maySplit = !quoted && !zsh;
+  if (maySplit || explicitGlob) observation.generatedGlob = true;
+  const mayProduceList =
+    (zshPossible &&
+      (part.Flags !== null || explicitSplit || part.RcExpand === OptOn)) ||
+    (!part.Length &&
+      !part.IsSet &&
+      (special === "@" ||
+        subscript === "@" ||
+        (!quoted && zsh && (special === "*" || subscript === "*")) ||
+        part.Excl ||
+        value?.many === true ||
+        nested?.many === true));
+  return dynamic(quoted && !mayProduceList, maySplit || mayProduceList);
+}
+
+/** The first unescaped delimiter ends a tilde prefix inside a literal part. */
+function afterTilde(raw: string, start: TildeStart): string {
+  for (let i = start.offset + 1; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "\\") {
+      // An escaped slash can delimit a Zsh assignment tilde. Keeping the
+      // slash and its literal tail is safe whether expansion occurs or not.
+      if (raw[i + 1] === "/") return raw.slice(i);
+      i++;
+    } else if (ch === "/" || (start.assignment && ch === ":")) {
+      return raw.slice(i);
+    }
+  }
+  return "";
+}
+
+/** Keeps source text on either side of a potential tilde replacement. */
+function tildeLiteral(
+  raw: string,
+  tildes: readonly TildeStart[],
+  observation: Observation,
+): Fragment {
+  observation.features.add("tilde");
+  const prefix = decodeUnquotedLit(raw.slice(0, tildes[0].offset)).text;
+  const suffix = decodeUnquotedLit(
+    afterTilde(raw, tildes[tildes.length - 1]),
+  ).text;
+  const dialect = observation.options.dialect;
+  // Bash and native Zsh preserve an empty HOME as one field. Dash and
+  // mksh can remove a bare tilde, but a literal suffix still anchors it.
+  return {
+    ...dynamic(
+      prefix !== "" || suffix !== "" || dialect === "bash" || dialect === "zsh",
+    ),
+    prefix,
+    suffix,
+  };
+}
+
+/** Observes a word part without interpreting statements inside substitutions. */
+function summarizePart(
+  part: Node,
+  quoting: WordQuoting,
+  observation: Observation,
+  tildes: readonly TildeStart[],
+): Fragment {
+  const { features, options } = observation;
+  switch (part.Type) {
+    case "Lit":
+      if (typeof part.Value === "string" && part.Value.includes("\\"))
+        observation.quoted = true;
+      if (typeof part.Value === "string" && tildes.length > 0) {
+        return tildeLiteral(part.Value, tildes, observation);
+      }
+      break;
+    case "SglQuoted":
+      observation.quoted = true;
+      break;
+    case "DblQuoted": {
+      observation.quoted = true;
+      const inner = summarize(part, "dblquoted", observation);
+      if (part.Dollar) {
+        features.add("locale");
+        return dynamic(inner.required || !inner.many, inner.many);
+      }
+      inner.required ||= !inner.many;
+      return inner;
+    }
+    case "ParamExp":
+      features.add("expansion");
+      return parameter(part, quoting, observation);
+    case "CmdSubst":
+      features.add("expansion");
+      if (quoting !== "dblquoted" && options.dialect !== "zsh")
+        observation.generatedGlob = true;
+      return dynamic(quoting === "dblquoted", quoting !== "dblquoted");
+    case "ArithmExp":
+      features.add("expansion");
+      return quoting === "dblquoted" || options.dialect === "zsh"
+        ? dynamic(true)
+        : dynamic(false, true);
+    case "ProcSubst":
+      features.add("expansion");
+      return dynamic(true);
+    case "BraceExp":
+      features.add("brace");
+      for (const alternative of part.Elems ?? []) {
+        if (alternative) summarize(alternative, quoting, observation);
+        else observation.missing = true;
+      }
+      return dynamic(false, true);
+    case "ExtGlob":
+      features.add("glob");
+      return dynamic(true);
+    case "TypedNil":
+      observation.missing = true;
+      break;
+    default:
+      features.add("expansion");
+      return dynamic(false, true);
+  }
+  const result = resolvePart(part, quoting, false, options.dialect);
+  if (result.ok)
+    return literal(
+      result.text,
+      part.Type === "SglQuoted" || result.text !== "",
+    );
+  features.add(result.reason);
+  return dynamic(part.Type === "SglQuoted", part.Type !== "SglQuoted");
+}
+
+/** Accumulates field properties and features across adjacent syntax parts. */
+function summarize(
+  word: Pick<Word, "Parts">,
+  quoting: WordQuoting,
+  observation: Observation,
+): Fragment {
+  const parts = nodeArray(word.Parts);
+  const tildes =
+    quoting === "dblquoted" ? [] : wordTildes(parts, observation.options);
+  const zshPatterns =
+    observation.options.dialect === undefined ||
+    observation.options.dialect === "zsh";
+  let merged = literal("");
+  if (word.Parts?.includes(null)) {
+    observation.features.add("unsupported");
+    observation.missing = true;
+  }
+  if (
+    quoting !== "dblquoted" &&
+    observation.options.filenameGeneration !== false &&
+    hasUnquotedBracketExpression(parts)
+  )
+    observation.features.add("glob");
+  let tildeIndex = 0;
+  for (const [index, part] of parts.entries()) {
+    if (
+      quoting !== "dblquoted" &&
+      observation.options.filenameGeneration !== false &&
+      part.Type === "Lit" &&
+      typeof part.Value === "string" &&
+      decodeUnquotedLit(part.Value, zshPatterns).hasGlob
+    )
+      observation.features.add("glob");
+    const start = tildeIndex;
+    while (tildes[tildeIndex]?.part === index) tildeIndex++;
+    merged = append(
+      merged,
+      summarizePart(
+        part,
+        quoting,
+        observation,
+        tildes.slice(start, tildeIndex),
+      ),
+    );
+  }
+  return merged;
+}
+
+/** Counts literal brace alternatives and records how many lack a field anchor. */
+function literalAlternatives(
+  parts: readonly (Node | null)[] | null,
+): { total: number; empty: number } | undefined {
+  let total = 1;
+  let empty = 1;
+  for (const part of parts ?? []) {
+    if (part?.Type === "BraceExp") {
+      // Sequence endpoints do not give an explicit list, and shells disagree
+      // on the syntax and interpretation of ranges.
+      if (part.Sequence || !part.Elems?.length) return undefined;
+      let alternatives = 0;
+      let unanchored = 0;
+      for (const item of part.Elems) {
+        const count = item && literalAlternatives(item.Parts);
+        if (!count) return undefined;
+        alternatives += count.total;
+        unanchored += count.empty;
+      }
+      total *= alternatives;
+      empty *= unanchored;
+      if (!Number.isSafeInteger(total)) return undefined;
+    } else if (part?.Type === "Lit" && typeof part.Value === "string") {
+      // An alternative can introduce a new leading tilde after brace expansion.
+      if (part.Value.includes("~")) return undefined;
+      if (decodeUnquotedLit(part.Value).text !== "") empty = 0;
+    } else if (part?.Type === "SglQuoted" || part?.Type === "DblQuoted") {
+      empty = 0;
+    } else {
+      return undefined;
+    }
+  }
+  return { total, empty };
+}
+
+/** Gives supported literal brace lists finite counts without enumerating their Cartesian product. */
+function braceFields(
+  parts: Word["Parts"],
+  observation: Observation,
+): WordFacts["fields"] {
+  if (
+    [...observation.features].some(
+      (feature) => feature !== "brace" && feature !== "locale",
+    )
+  ) {
+    return { min: 0, max: null };
+  }
+  const count = literalAlternatives(parts);
+  if (!count) return { min: 0, max: null };
+  const dialect = observation.options.dialect;
+  const bashCount = count.total - count.empty;
+  if (dialect === "bash") return { min: bashCount, max: bashCount };
+  // The cross-shell bound includes the one literal POSIX field.
+  return {
+    min: dialect === undefined ? Math.min(1, bashCount) : count.total,
+    max: count.total,
+  };
+}
+
+/** Observes a missing argument while retaining its slot in command inventory. @internal */
+export function missingWordFacts(): WordFacts {
+  return {
+    resolution: { static: false, reason: "unsupported" },
+    features: ["unsupported"],
+    fields: { min: 0, max: null },
+    knownPrefix: "",
+    knownSuffix: "",
+    basename: { known: false },
+    quoted: false,
+  };
+}
+
+/**
+ * Observes the exact resolution, field bounds and literal edges of a syntax word.
+ * Bounds concern successful expansion. Native Zsh assumes scalar parameters
+ * unless the syntax signals a list and assumes SH_WORD_SPLIT and GLOB_SUBST off.
+ * Brace counts assume brace expansion enabled in supporting shells. With filename
+ * generation enabled, a syntactic glob can disappear under nullglob or match
+ * arbitrarily many paths. Unbounded cases retain no literal edge guarantees.
+ *
+ * @param word - A Word node from sh-ast.
+ * @param options - Assumptions about the shell and the position of the word.
+ * @throws TypeError for a node other than Word or TypedNil.
+ * @throws `ShAnalyzeResourceError` if the host exhausts its stack while copying a brace observation.
+ * @public
+ */
+export function describeWord(
+  word: Node,
+  options: ResolveWordOptions = {},
+): WordFacts {
+  if (word.Type === "TypedNil") return missingWordFacts();
+  if (word.Type !== "Word") {
+    throw new TypeError(
+      `describeWord expects a "Word" node, got "${word.Type}"`,
+    );
+  }
+  const braces = word.Parts?.includes(null)
+    ? "unsupported"
+    : observeBraces(word, options.dialect !== "posix");
+  const resolution = resolveObservedWord(word, options, braces);
+  const observation: Observation = {
+    options,
+    features: new Set(),
+    quoted: false,
+    generatedGlob: false,
+    missing: false,
+  };
+  const fragment = summarize(
+    word,
+    options.context === undefined ? "unknown" : "unquoted",
+    observation,
+  );
+  const { features, quoted } = observation;
+  if (!resolution.static) features.add(resolution.reason);
+  const braceParts =
+    braces && braces !== "unsupported" ? braces.Parts : word.Parts;
+  const expanded =
+    (braces !== false && braces !== "unsupported") ||
+    (word.Parts?.some((part) => part?.Type === "BraceExp") ?? false);
+  const glob = options.filenameGeneration !== false && features.has("glob");
+  const nullglobFromExpansion =
+    options.filenameGeneration !== false &&
+    observation.generatedGlob &&
+    (options.dialect === "bash" || options.dialect === undefined);
+  let fields: WordFacts["fields"];
+  if (resolution.static) fields = { min: 1, max: 1 };
+  else if (observation.missing || braces === "unsupported" || glob)
+    fields = { min: 0, max: null };
+  else if (expanded) fields = braceFields(braceParts, observation);
+  else
+    fields = {
+      min: fragment.required && !nullglobFromExpansion ? 1 : 0,
+      max: fragment.many ? null : 1,
+    };
+
+  const edges = fields.max === 1 && braces !== "unsupported" && !expanded;
+  const knownPrefix = resolution.static
+    ? resolution.text
+    : edges
+      ? fragment.prefix
+      : "";
+  const knownSuffix = resolution.static
+    ? resolution.text
+    : edges
+      ? fragment.suffix
+      : "";
+  const slash = knownSuffix.lastIndexOf("/");
+  const component =
+    resolution.static || slash !== -1 ? knownSuffix.slice(slash + 1) : "";
+  const basename =
+    fields.min === 1 && fields.max === 1 && component !== ""
+      ? { known: true as const, text: component }
+      : { known: false as const };
+  return {
+    resolution,
+    features: resolution.static
+      ? []
+      : FEATURE_ORDER.filter((reason) => features.has(reason)),
+    fields,
+    knownPrefix,
+    knownSuffix,
+    basename,
+    quoted,
+  };
+}

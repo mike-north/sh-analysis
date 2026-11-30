@@ -106,6 +106,41 @@ An operand detached from inside a double-quoted parameter expansion loses the en
 context. Its resolved text can differ from the shell's output. Pass the enclosing word to observe
 the parameter expansion.
 
+### Describe a word's field count and literal edges
+
+`describeWord(word, options?)` returns the same `resolution` as `resolveWord`,
+plus every distinct nonstatic feature, field bounds, a literal prefix and
+suffix when the word can yield at most one field, a guaranteed basename when
+exactly one field has a known final component, and whether the word uses quoting.
+
+```js
+import { parseSync } from "sh-ast";
+import { enumerateCommands } from "sh-analysis";
+
+const [site] = enumerateCommands(parseSync('echo "$dir"/foo'), {
+  dialect: "bash",
+}).commands;
+
+site.argvFacts[1].fields; // { min: 1, max: 1 }
+site.argvFacts[1].knownSuffix; // "/foo"
+site.argvFacts[1].basename; // { known: true, text: "foo" }
+```
+
+Set `dialect` to `"posix"`, `"bash"`, `"mksh"` or `"zsh"` on
+`resolveWord`, `describeWord` or `enumerateCommands`. The dialect sets expansion
+assumptions for the syntax already parsed by `sh-ast`. Bash uses normal mode
+and expands command arguments like `ARG=~/x`. POSIX, mksh and Zsh leave that
+argument literal. POSIX mode skips brace expansion. Native Zsh assumes
+`SH_WORD_SPLIT` and `GLOB_SUBST` are off, so an unquoted scalar `$x` has bounds
+of zero to one field. Omit the dialect for conservative cross-shell results.
+`resolveArgv0(site, { dialect })` can also re-observe a site's argument words
+under the selected dialect before it follows wrappers.
+
+A null maximum means an unbounded number of fields. A glob may disappear with
+`nullglob`. Pass `filenameGeneration: false` to describe a word where globbing
+is suppressed. See the [architecture notes](design/ARCHITECTURE.md#word-facts)
+for the expansion assumptions.
+
 ### List every command and how it is reached
 
 `enumerateCommands` walks the whole tree, including command substitutions, process substitutions,

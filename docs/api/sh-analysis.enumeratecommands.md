@@ -4,20 +4,23 @@
 
 ## enumerateCommands() function
 
-Observes represented command invocations (`CallExpr`<!-- -->) reachable from `root`<!-- -->, with its resolved words ([resolveWord()](./sh-analysis.resolveword.md)<!-- -->) and the path used to reach it ([CommandContext](./sh-analysis.commandcontext.md)<!-- -->). Descends everywhere a command can occur: statement lists, both sides of `&&`<!-- -->/`||`<!-- -->/pipelines, subshells/blocks, if/case branches \*and\* conditions, loop bodies \*and\* conditions, function bodies, background/negated/coproc statements, and — critically — `CmdSubst`<!-- -->/`ProcSubst` nested inside words, wherever those words occur (arguments, redirection targets, case subjects/patterns, loop word lists, assignment values, test/arithmetic operands, …), not only inside `CallExpr.Args`<!-- -->.
+Observes represented command invocations (`CallExpr`<!-- -->) reachable from `root`<!-- -->, with its resolved words ([describeWord()](./sh-analysis.describeword.md)<!-- -->) and the path used to reach it ([CommandContext](./sh-analysis.commandcontext.md)<!-- -->). Descends everywhere a command can occur: statement lists, both sides of `&&`<!-- -->/`||`<!-- -->/pipelines, subshells/blocks, if/case branches \*and\* conditions, loop bodies \*and\* conditions, function bodies, background/negated/coproc statements, and — critically — `CmdSubst`<!-- -->/`ProcSubst` nested inside words, wherever those words occur (arguments, redirection targets, case subjects/patterns, loop word lists, assignment values, test/arithmetic operands, …), not only inside `CallExpr.Args`<!-- -->.
 
 An assignment-only `CallExpr` (`FOO=bar`<!-- -->, `args` empty) has no first word to resolve and is not itself a command invocation — no program runs — so it produces no [CommandSite](./sh-analysis.commandsite.md)<!-- -->; any command substitution nested in its assigned value (`FOO=$(sub)`<!-- -->) is still found and reported.
 
 `commands` are sorted by source position (`nodePos(node).Offset`<!-- -->), so nested command substitutions and out-of-structural-order redirection targets still come back in source order regardless of traversal order.
 
-Facts only, matching [resolveWord()](./sh-analysis.resolveword.md)<!-- -->'s posture: no safety verdict, no command/wrapper allowlist or denylist, no dataflow. A statically unknown `argv0` (`static: false`<!-- -->) is a normal, expected result.
+Facts only, matching [describeWord()](./sh-analysis.describeword.md)<!-- -->'s posture: no safety verdict, no command/wrapper allowlist or denylist, no dataflow. A statically unknown `argv0` (`static: false`<!-- -->) is a normal, expected result.
 
 A long \*linear\* chain — `|`<!-- -->/`|&`<!-- -->/`&&`<!-- -->/`||` of any realistic length — is traversed iteratively and never risks a stack overflow or trips the nesting-depth guard below, regardless of how many stages/links it has.
 
 **Signature:**
 
 ```typescript
-export declare function enumerateCommands(root: Node): CommandInventory;
+export declare function enumerateCommands(
+  root: Node,
+  options?: EnumerateCommandsOptions,
+): CommandInventory;
 ```
 
 ## Parameters
@@ -46,6 +49,19 @@ Node
 </td><td>
 
 Any `Node` — typically a `File` from `parseSync`<!-- -->, but any subtree (a `Stmt`<!-- -->, a `Command`<!-- -->, or even a bare `Word`<!-- -->) is handled. Raw-pattern Zsh subscripts produce explicit uncertainties rather than invented commands or a claim that their raw contents cannot execute. The depth guard also applies to caller-built or mutated trees.
+
+</td></tr>
+<tr><td>
+
+options
+
+</td><td>
+
+[EnumerateCommandsOptions](./sh-analysis.enumeratecommandsoptions.md)
+
+</td><td>
+
+_(Optional)_
 
 </td></tr>
 </tbody></table>
