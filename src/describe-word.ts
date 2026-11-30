@@ -20,7 +20,7 @@ import {
   hasMkshAssignmentEquals,
   hasOpaqueZshParameter,
   hasUnquotedBracketExpression,
-  hasUnrepresentedWordSyntax,
+  hasUnsupportedWordSyntax,
   isProtectedDeclarationAssignment,
   mkshDeclarationMaySplit,
   resolveObservedWord,
@@ -571,7 +571,7 @@ export function describeWord(
     );
   }
   const parts = nodeArray(word.Parts);
-  if (hasUnrepresentedWordSyntax(parts))
+  if (hasUnsupportedWordSyntax(word, parts))
     return { ...missingWordFacts(), quoted: true };
   const braceExpansion = canExpandBraces(options);
   const braces = word.Parts?.includes(null)

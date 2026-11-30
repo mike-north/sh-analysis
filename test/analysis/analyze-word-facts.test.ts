@@ -1564,11 +1564,26 @@ describe("Zsh irregular brace groups", () => {
   });
 });
 
-describe("line continuations after a literal dollar", () => {
+describe("line continuations immediately after a dollar", () => {
   const continuation = "\\\n";
   const unsupported = { static: false, reason: "unsupported" } as const;
+  const dialects = ["bash", "posix", "zsh", "mksh"] as const;
 
-  it.each(["bash", "posix", "zsh", "mksh"] as const)(
+  function expectUnsupported(source: string, dialect: Dialect) {
+    const options = { dialect, context: "command-argument" } as const;
+    const input = word(source, dialect);
+    expect(resolveWord(input, options)).toEqual(unsupported);
+    expect(describeWord(input, options)).toMatchObject({
+      resolution: unsupported,
+      features: ["unsupported"],
+      fields: { min: 0, max: null },
+      knownPrefix: "",
+      knownSuffix: "",
+      basename: { known: false },
+    });
+  }
+
+  it.each(dialects)(
     "withholds the continued braced parameter in %s",
     (dialect) => {
       // With a unset, the four shells print <px> for the unquoted word.
@@ -1597,6 +1612,106 @@ describe("line continuations after a literal dollar", () => {
       });
     },
   );
+
+  it.each(dialects)(
+    "withholds a continued list in a default operand in %s",
+    (dialect) => {
+      // With x unset and positional arguments A B C, each shell gives three fields.
+      for (const lines of [continuation, continuation.repeat(2)]) {
+        expectUnsupported('"${x:-$' + lines + '@}"', dialect);
+      }
+    },
+  );
+
+  it.each(dialects)(
+    "withholds the suffix from a nested default in %s",
+    (dialect) => {
+      // With a and b unset, Zsh gives <p{b:-x}> and the other shells give <px>.
+      expectUnsupported('"${a:-p$' + continuation + '{b:-x}}"', dialect);
+    },
+  );
+
+  it.each(dialects)(
+    "withholds continued dollars in other parameter operands in %s",
+    (dialect) => {
+      // With x=yes for :+ and x unset for :=, Zsh gives <p{b:-x}> and the others <px>.
+      // With x unset for :?, Zsh reports p${b:-x and the others report px in the diagnostic.
+      for (const operator of [":+", ":=", ":?"]) {
+        expectUnsupported(
+          '"${x' + operator + "p$" + continuation + '{b:-x}}"',
+          dialect,
+        );
+      }
+      // With a previous status of zero, both remove just the 0 from 0tail or tail0.
+      for (const operator of ["#", "%"]) {
+        expectUnsupported(
+          '"${x' + operator + "$" + continuation + '?}"',
+          dialect,
+        );
+      }
+    },
+  );
+
+  it.each(["bash", "mksh"] as const)(
+    "withholds continued dollars in both replacement operands in %s",
+    (dialect) => {
+      // With x=a, the new text is px. With x=px, the pattern matches and gives hit.
+      expectUnsupported('"${x/a/p$' + continuation + '{b:-x}}"', dialect);
+      expectUnsupported('"${x/p$' + continuation + '{b:-x}/hit}"', dialect);
+    },
+  );
+
+  it.each(["bash", "mksh"] as const)(
+    "withholds a continued dollar in a slice offset in %s",
+    (dialect) => {
+      // With x=abcd and i unset, the slice gives bc.
+      expectUnsupported('"${x:$' + continuation + '{i:-1}:2}"', dialect);
+    },
+  );
+
+  it("withholds continued dollars in a slice length and an array subscript", () => {
+    // In Bash, x=abcd and arr[0]=2 give bc; with arr[0]=hit, indexing gives hit.
+    expectUnsupported('"${x:1:${arr["$' + continuation + '?"]}}"', "bash");
+    expectUnsupported('"${arr["$' + continuation + '?"]}"', "bash");
+  });
+
+  it("carries unsupported parameter operands through inventory and argv0", () => {
+    // With x and b unset and a function named px, Bash calls px with OK.
+    const [site] = enumerateCommands(
+      parseSync('"${x:-p$' + continuation + '{b:-x}}" OK', {
+        Variant: LangBash,
+      }),
+      { dialect: "bash" },
+    ).commands;
+    expect(site.argvFacts?.[0]?.resolution).toEqual(unsupported);
+    expect(resolveArgv0(site).effective).toEqual(unsupported);
+  });
+
+  it.each(dialects)(
+    "keeps ordinary operand continuations supported in %s",
+    (dialect) => {
+      // With x unset, the shell removes the continuation and gives one field, px.
+      const input = word('"${x:-p' + continuation + 'x}"', dialect);
+      const facts = describeWord(input, {
+        dialect,
+        context: "command-argument",
+      });
+      expect(facts.resolution).toEqual({ static: false, reason: "expansion" });
+      expect(facts.features).not.toContain("unsupported");
+    },
+  );
+
+  it("checks a continued dollar in a substitution only at its own command site", () => {
+    // Given A B C, the inner printf receives three fields and the outer word is ABC.
+    const [outer, inner] = enumerateCommands(
+      parseSync("cmd \"${x:-$(printf '%s' \"${y:-$" + continuation + '@}")}"', {
+        Variant: LangBash,
+      }),
+      { dialect: "bash" },
+    ).commands;
+    expect(outer.argvFacts?.[1]?.features).toEqual(["expansion"]);
+    expect(inner.argvFacts?.[2]?.resolution).toEqual(unsupported);
+  });
 
   it("withholds a continued dollar before Bash brace-list punctuation", () => {
     // Bash prints one field, <p>, with a unset.
@@ -1637,7 +1752,7 @@ describe("line continuations after a literal dollar", () => {
     });
   });
 
-  it("keeps an escaped dollar literal and recognizes a represented parameter", () => {
+  it("keeps an escaped dollar literal beside a continuation", () => {
     const options = { dialect: "bash", context: "command-argument" } as const;
     expect(
       resolveWord(word(`p\\$${continuation}tail`, "bash"), options),
@@ -1645,11 +1760,24 @@ describe("line continuations after a literal dollar", () => {
       static: true,
       text: "p$tail",
     });
-    expect(resolveWord(word(`p$${continuation}x`, "bash"), options)).toEqual({
-      static: false,
-      reason: "expansion",
-    });
   });
+
+  it.each(dialects)(
+    "withholds a continued dollar before a short parameter in %s",
+    (dialect) => {
+      // With x=X and y unset, the shell gives pX in both positions.
+      const expanded = `p$${continuation}x`;
+      expectUnsupported(expanded, dialect);
+      expectUnsupported('"${y:-' + expanded + '}"', dialect);
+      // A continuation in the name instead of after the dollar still expands xyz.
+      const sameName = word(`"p$x${continuation}yz/end"`, dialect);
+      const facts = describeWord(sameName, {
+        dialect,
+        context: "command-argument",
+      });
+      expect(facts.resolution).toEqual({ static: false, reason: "expansion" });
+    },
+  );
 });
 
 describe("quoted CRLF lost by the parser", () => {

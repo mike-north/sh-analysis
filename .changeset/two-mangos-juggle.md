@@ -18,4 +18,4 @@ Keep inactive Zsh lists after unmatched braces literal. Withhold explicit-dialec
 
 Widen Bash field bounds for irregular brace words and document the parser limitation for raw carriage returns.
 
-Apply the irregular-brace bounds to Zsh and withhold explicit-dialect facts when syntax positions expose an unrecognized continued dollar. Document the variable-attribute assumption for quoted scalars.
+Apply the irregular-brace bounds to Zsh and withhold explicit-dialect facts when syntax positions expose a continued dollar anywhere in the word, including inside parameter operands. Document the variable-attribute assumption for quoted scalars.

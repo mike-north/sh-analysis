@@ -1,6 +1,6 @@
 /** Resolves faithful upstream word records without evaluating shell expansions. */
-import { nodeEnd, nodePos } from "sh-ast";
-import type { DblQuoted, Node, SyntaxPos } from "sh-ast";
+import { nodeEnd, nodePos, walk } from "sh-ast";
+import type { DblQuoted, Node, ParamExp, SyntaxPos, Word } from "sh-ast";
 import { observeBraces } from "./brace-observation.js";
 import { decodeAnsiCString } from "./ansi-c-escapes.js";
 import { decodeDblQuotedLit, decodeUnquotedLit } from "./decode-lit.js";
@@ -44,8 +44,9 @@ import { nodeArray } from "./node-helpers.js";
  *   an escape crosses caller-constructed word-part boundaries; a brace candidate
  *   has escape handling this analyzer cannot trust; a word contains nil/typed
  *   nil parts or byte-valued strings; measured quote spans show missing bytes;
- *   a continued dollar is represented as a literal; or ANSI-C quoting produces NUL, non-ASCII
- *   byte escapes, or non-scalar Unicode escapes (U+D800..U+DFFF or values above
+ *   measured positions show a continuation immediately after a dollar; or ANSI-C
+ *   quoting produces NUL, non-ASCII byte escapes, or non-scalar Unicode escapes
+ *   (U+D800..U+DFFF or values above
  *   U+10FFFF, such as `$'\\uD800'` and `$'\\UFFFFFFFF'`). This analyzer
  *   reports exact text only for escapes whose output can be represented
  *   faithfully as a JavaScript string.
@@ -728,27 +729,63 @@ function hasOmittedQuotedBytes(parts: readonly Node[]): boolean {
   });
 }
 
-/** A dollar can span one or more removed backslash-LF pairs across lines. */
-function hasContinuedLiteralDollar(parts: readonly (Node | null)[]): boolean {
-  return parts.some((part) => {
-    if (part?.Type === "DblQuoted")
-      return hasContinuedLiteralDollar(part.Parts ?? []);
-    if (part?.Type !== "Lit" || part.Value !== "$") return false;
-    const { ValuePos: start, ValueEnd: end } = part;
-    const continuedLines = end.Line - start.Line;
-    return (
-      measuredPosition(start) &&
-      measuredPosition(end) &&
-      continuedLines > 0 &&
-      end.Col === 1 &&
-      end.Offset - start.Offset === 1 + 2 * continuedLines
-    );
-  });
+/** sh-ast records a short name after a continued dollar at the backslash's end offset. */
+function shortParameterStartsAfterContinuation(part: ParamExp): boolean {
+  if (!part.Short || !part.Param) return false;
+  const {
+    Dollar: dollar,
+    Param: { ValuePos: start, ValueEnd: end },
+  } = part;
+  return (
+    measuredPosition(dollar) &&
+    measuredPosition(start) &&
+    measuredPosition(end) &&
+    start.Line === dollar.Line &&
+    start.Col === dollar.Col + 1 &&
+    start.Offset === dollar.Offset + 2 &&
+    end.Line > dollar.Line
+  );
 }
 
-/** Source positions can expose discarded quoted bytes or an unrecognized continued dollar. @internal */
-export function hasUnrepresentedWordSyntax(parts: readonly Node[]): boolean {
-  return hasOmittedQuotedBytes(parts) || hasContinuedLiteralDollar(parts);
+/** Inspect the word's own syntax, including operands under parameter and arithmetic expansions. */
+function hasContinuedDollar(word: Word): boolean {
+  let found = false;
+  walk(word, (part) => {
+    // Substitutions own their command bodies. BraceExp is created by SplitBraces,
+    // outside the parser-produced tree, and upstream Walk cannot descend into it.
+    if (
+      found ||
+      !part ||
+      part.Type === "CmdSubst" ||
+      part.Type === "ProcSubst" ||
+      part.Type === "BraceExp" ||
+      part.Type === "TypedNil"
+    )
+      return false;
+
+    if (part.Type === "Lit" && part.Value === "$") {
+      const { ValuePos: start, ValueEnd: end } = part;
+      const continuedLines = end.Line - start.Line;
+      found =
+        measuredPosition(start) &&
+        measuredPosition(end) &&
+        continuedLines > 0 &&
+        end.Col === 1 &&
+        end.Offset - start.Offset === 1 + 2 * continuedLines;
+    } else if (part.Type === "ParamExp") {
+      found = shortParameterStartsAfterContinuation(part);
+    }
+    return !found;
+  });
+  return found;
+}
+
+/** Source positions can expose discarded quoted bytes or a continued dollar. @internal */
+export function hasUnsupportedWordSyntax(
+  word: Word,
+  parts: readonly Node[],
+): boolean {
+  return hasOmittedQuotedBytes(parts) || hasContinuedDollar(word);
 }
 
 /**
@@ -809,7 +846,7 @@ export function resolveObservedWord(
   if (parts.length === 0) {
     return { static: true, text: "" };
   }
-  if (options?.dialect !== undefined && hasUnrepresentedWordSyntax(parts))
+  if (options?.dialect !== undefined && hasUnsupportedWordSyntax(word, parts))
     return { static: false, reason: "unsupported" };
   if (options?.dialect === "zsh" && hasOpaqueZshParameter(parts))
     return { static: false, reason: "unsupported" };
@@ -873,7 +910,7 @@ export function singleFieldAssignmentPrefix(
   const prefix = scalarAssignmentPrefix(parts[0]);
   if (
     prefix === undefined ||
-    (dialect !== undefined && hasUnrepresentedWordSyntax(parts)) ||
+    (dialect !== undefined && hasUnsupportedWordSyntax(word, parts)) ||
     observeBraces(word, dialect !== "posix", dialect) !== false ||
     hasUnquotedBracketExpression(parts)
   ) {

@@ -72,9 +72,11 @@ field and either exact text or a fixed, nonempty component after the final slash
   array. A Bash catalog can translate `$"msg"` to `$@`, including inside a
   brace list. Variables have no nameref, array-slice, or other attributes
   that change how a quoted scalar expands. An upper bound of null means unbounded.
-- An explicit dialect reports `unsupported` when a literal `$` spans the
-  byte and line positions of a removed backslash-LF continuation. The parser
-  can lose the expansion that follows it. [sh-ast#129](https://github.com/mike-north/sh-ast/issues/129)
+- An explicit dialect reports `unsupported` when syntax positions show a
+  backslash-LF continuation immediately after a dollar. The parser can lose
+  the expansion that follows it. The check covers the word's parameter and
+  arithmetic operands. Commands inside substitutions are checked at their own
+  sites. [sh-ast#129](https://github.com/mike-north/sh-ast/issues/129)
 - Bounds describe successful expansion. Callers can mark filename or brace
   expansion as suppressed. Other non-default option combinations, including
   Zsh EXTENDED_GLOB, and caller-built or mutated trees are outside the
