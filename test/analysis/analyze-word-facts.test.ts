@@ -1565,9 +1565,29 @@ describe("Zsh irregular brace groups", () => {
 });
 
 describe("line continuations immediately after a dollar", () => {
+  // sh-ast 0.14.0 joins a backslash-LF after a dollar before deciding what
+  // the dollar starts (sh-ast#129), so these words get the same facts as the
+  // spelling without the continuation. The guard remains for the parser's
+  // residual shape, a literal dollar spanning the continuation, which Zsh
+  // still produces inside parameter operands (sh-ast#125).
   const continuation = "\\\n";
   const unsupported = { static: false, reason: "unsupported" } as const;
   const dialects = ["bash", "posix", "zsh", "mksh"] as const;
+  const nonZsh = ["bash", "posix", "mksh"] as const;
+
+  function joined(source: string): string {
+    return source.replaceAll(continuation, "");
+  }
+
+  function expectSameAsJoined(source: string, dialect: Dialect) {
+    const options = { dialect, context: "command-argument" } as const;
+    const facts = describeWord(word(source, dialect), options);
+    expect(facts.features).not.toContain("unsupported");
+    expect(facts).toEqual(describeWord(word(joined(source), dialect), options));
+    expect(resolveWord(word(source, dialect), options)).toEqual(
+      resolveWord(word(joined(source), dialect), options),
+    );
+  }
 
   function expectUnsupported(source: string, dialect: Dialect) {
     const options = { dialect, context: "command-argument" } as const;
@@ -1583,68 +1603,48 @@ describe("line continuations immediately after a dollar", () => {
     });
   }
 
-  it.each(dialects)(
-    "withholds the continued braced parameter in %s",
+  it.each(dialects)("joins the continued braced parameter in %s", (dialect) => {
+    // With a unset, the four shells print <px> for the unquoted word.
+    const source = `p$${continuation}{a:-x}`;
+    expectSameAsJoined(source, dialect);
+    expectSameAsJoined(`p$${continuation.repeat(2)}{a:-x}`, dialect);
+  });
+
+  it.each(nonZsh)(
+    "joins the continued braced parameter in double quotes in %s",
     (dialect) => {
-      // With a unset, the four shells print <px> for the unquoted word.
-      const options = { dialect, context: "command-argument" } as const;
-      const source = `p$${continuation}{a:-x}`;
-      for (const spelling of [
-        source,
-        `"${source}"`,
-        `p$${continuation.repeat(2)}{a:-x}`,
-      ]) {
-        const input = word(spelling, dialect);
-        expect(resolveWord(input, options)).toEqual(unsupported);
-        expect(describeWord(input, options)).toMatchObject({
-          resolution: unsupported,
-          fields: { min: 0, max: null },
-          knownPrefix: "",
-          knownSuffix: "",
-          basename: { known: false },
-        });
-      }
-      expect(
-        resolveWord(word(source, dialect), { context: "command-argument" }),
-      ).toEqual({
-        static: true,
-        text: "p${a:-x}",
-      });
+      expectSameAsJoined(`"p$${continuation}{a:-x}"`, dialect);
     },
   );
 
-  it.each(dialects)(
-    "withholds a continued list in a default operand in %s",
+  it("keeps the Zsh double-quoted dollar-brace spelling as text", () => {
+    // In double quotes, zsh -f consumes the continued dollar and prints <p{a:-x}>.
+    expect(
+      resolveWord(word(`"p$${continuation}{a:-x}"`, "zsh"), {
+        dialect: "zsh",
+        context: "command-argument",
+      }),
+    ).toEqual({ static: true, text: "p{a:-x}" });
+  });
+
+  it.each(nonZsh)(
+    "joins continued dollars in parameter operands in %s",
     (dialect) => {
       // With x unset and positional arguments A B C, each shell gives three fields.
       for (const lines of [continuation, continuation.repeat(2)]) {
-        expectUnsupported('"${x:-$' + lines + '@}"', dialect);
+        expectSameAsJoined('"${x:-$' + lines + '@}"', dialect);
       }
-    },
-  );
-
-  it.each(dialects)(
-    "withholds the suffix from a nested default in %s",
-    (dialect) => {
-      // With a and b unset, Zsh gives <p{b:-x}> and the other shells give <px>.
-      expectUnsupported('"${a:-p$' + continuation + '{b:-x}}"', dialect);
-    },
-  );
-
-  it.each(dialects)(
-    "withholds continued dollars in other parameter operands in %s",
-    (dialect) => {
-      // With x=yes for :+ and x unset for :=, Zsh gives <p{b:-x}> and the others <px>.
-      // With x unset for :?, Zsh reports p${b:-x and the others report px in the diagnostic.
+      // With a and b unset, these shells give <px>.
+      expectSameAsJoined('"${a:-p$' + continuation + '{b:-x}}"', dialect);
       for (const operator of [":+", ":=", ":?"]) {
-        expectUnsupported(
+        expectSameAsJoined(
           '"${x' + operator + "p$" + continuation + '{b:-x}}"',
           dialect,
         );
       }
       // With a previous status of zero, both remove just the 0 from 0tail or tail0.
       for (const operator of ["#", "%"]) {
-        expectUnsupported(
+        expectSameAsJoined(
           '"${x' + operator + "$" + continuation + '?}"',
           dialect,
         );
@@ -1652,39 +1652,55 @@ describe("line continuations immediately after a dollar", () => {
     },
   );
 
-  it.each(["bash", "mksh"] as const)(
-    "withholds continued dollars in both replacement operands in %s",
-    (dialect) => {
-      // With x=a, the new text is px. With x=px, the pattern matches and gives hit.
-      expectUnsupported('"${x/a/p$' + continuation + '{b:-x}}"', dialect);
-      expectUnsupported('"${x/p$' + continuation + '{b:-x}/hit}"', dialect);
-    },
-  );
-
-  it.each(["bash", "mksh"] as const)(
-    "withholds a continued dollar in a slice offset in %s",
-    (dialect) => {
-      // With x=abcd and i unset, the slice gives bc.
-      expectUnsupported('"${x:$' + continuation + '{i:-1}:2}"', dialect);
-    },
-  );
-
-  it("withholds continued dollars in a slice length and an array subscript", () => {
-    // In Bash, x=abcd and arr[0]=2 give bc; with arr[0]=hit, indexing gives hit.
-    expectUnsupported('"${x:1:${arr["$' + continuation + '?"]}}"', "bash");
-    expectUnsupported('"${arr["$' + continuation + '?"]}"', "bash");
+  it("withholds Zsh parameter operands whose continued dollar stays literal", () => {
+    // The parser still keeps `$` as text here (sh-ast#125). With x unset and
+    // positional arguments A B C, zsh -f gives three fields; with a and b
+    // unset it gives <p{b:-x}>.
+    for (const lines of [continuation, continuation.repeat(2)]) {
+      expectUnsupported('"${x:-$' + lines + '@}"', "zsh");
+    }
+    expectUnsupported('"${a:-p$' + continuation + '{b:-x}}"', "zsh");
+    for (const operator of [":+", ":=", ":?"]) {
+      expectUnsupported(
+        '"${x' + operator + "p$" + continuation + '{b:-x}}"',
+        "zsh",
+      );
+    }
+    for (const operator of ["#", "%"]) {
+      expectUnsupported('"${x' + operator + "$" + continuation + '?}"', "zsh");
+    }
   });
 
-  it("carries unsupported parameter operands through inventory and argv0", () => {
+  it.each(["bash", "mksh"] as const)(
+    "joins continued dollars in replacement operands and slice offsets in %s",
+    (dialect) => {
+      // With x=a, the new text is px. With x=px, the pattern matches and gives hit.
+      expectSameAsJoined('"${x/a/p$' + continuation + '{b:-x}}"', dialect);
+      expectSameAsJoined('"${x/p$' + continuation + '{b:-x}/hit}"', dialect);
+      // With x=abcd and i unset, the slice gives bc.
+      expectSameAsJoined('"${x:$' + continuation + '{i:-1}:2}"', dialect);
+    },
+  );
+
+  it("joins continued dollars in a slice length and an array subscript", () => {
+    // In Bash, x=abcd and arr[0]=2 give bc; with arr[0]=hit, indexing gives hit.
+    expectSameAsJoined('"${x:1:${arr["$' + continuation + '?"]}}"', "bash");
+    expectSameAsJoined('"${arr["$' + continuation + '?"]}"', "bash");
+  });
+
+  it("carries joined parameter operands through inventory and argv0", () => {
     // With x and b unset and a function named px, Bash calls px with OK.
-    const [site] = enumerateCommands(
-      parseSync('"${x:-p$' + continuation + '{b:-x}}" OK', {
-        Variant: LangBash,
-      }),
-      { dialect: "bash" },
-    ).commands;
-    expect(site.argvFacts?.[0]?.resolution).toEqual(unsupported);
-    expect(resolveArgv0(site).effective).toEqual(unsupported);
+    const site = (source: string) =>
+      enumerateCommands(parseSync(source, { Variant: LangBash }), {
+        dialect: "bash",
+      }).commands[0];
+    const continued = site('"${x:-p$' + continuation + '{b:-x}}" OK');
+    const plain = site('"${x:-p${b:-x}}" OK');
+    expect(continued.argvFacts?.[0]?.features).not.toContain("unsupported");
+    expect(continued.argvFacts?.[0]).toEqual(plain.argvFacts?.[0]);
+    expect(resolveArgv0(continued).effective).toEqual(
+      resolveArgv0(plain).effective,
+    );
   });
 
   it.each(dialects)(
@@ -1701,7 +1717,7 @@ describe("line continuations immediately after a dollar", () => {
     },
   );
 
-  it("checks a continued dollar in a substitution only at its own command site", () => {
+  it("checks a continued dollar in a substitution at its own command site", () => {
     // Given A B C, the inner printf receives three fields and the outer word is ABC.
     const [outer, inner] = enumerateCommands(
       parseSync("cmd \"${x:-$(printf '%s' \"${y:-$" + continuation + '@}")}"', {
@@ -1710,46 +1726,64 @@ describe("line continuations immediately after a dollar", () => {
       { dialect: "bash" },
     ).commands;
     expect(outer.argvFacts?.[1]?.features).toEqual(["expansion"]);
-    expect(inner.argvFacts?.[2]?.resolution).toEqual(unsupported);
+    expect(inner.argvFacts?.[2]?.features).not.toContain("unsupported");
+    expect(inner.argvFacts?.[2]).toEqual(
+      describeWord(word('"${y:-$@}"', "bash"), {
+        dialect: "bash",
+        context: "command-argument",
+      }),
+    );
   });
 
-  it("withholds a continued dollar before Bash brace-list punctuation", () => {
-    // Bash prints one field, <p>, with a unset.
-    const options = { dialect: "bash", context: "command-argument" } as const;
-    expect(
-      describeWord(word(`p$${continuation}{a,b}`, "bash"), options),
-    ).toMatchObject({
-      resolution: unsupported,
-      fields: { min: 0, max: null },
-    });
+  it("joins a continued dollar before a Bash case-modification comma", () => {
+    // Bash prints one field, <p>, with a unset: ${a,b} is case modification.
+    expectSameAsJoined(`p$${continuation}{a,b}`, "bash");
   });
 
   it.each(["bash", "mksh"] as const)(
-    "withholds the continued quoted command name in %s",
+    "joins the continued quoted command name in %s",
     (dialect) => {
       // Both shells run printf and print OK.
-      const [site] = enumerateCommands(
-        parseSync(`p$${continuation}"rintf" '%s\\n' OK`, {
-          Variant: variants[dialect],
-        }),
-        { dialect },
-      ).commands;
-      expect(site.argvFacts?.[0]?.resolution).toEqual(unsupported);
-      expect(resolveArgv0(site).effective).toEqual(unsupported);
+      const site = (source: string) =>
+        enumerateCommands(parseSync(source, { Variant: variants[dialect] }), {
+          dialect,
+        }).commands[0];
+      const continued = site(`p$${continuation}"rintf" '%s\\n' OK`);
+      const plain = site(`p$"rintf" '%s\\n' OK`);
+      expect(continued.argvFacts?.[0]).toEqual(plain.argvFacts?.[0]);
+      expect(resolveArgv0(continued).effective).toEqual(
+        resolveArgv0(plain).effective,
+      );
     },
   );
 
-  it("withholds the continued Zsh tilde parameter", () => {
+  it("withholds Zsh substitutions after two continuations (sh-ast#133)", () => {
+    // zsh -f joins only one continuation before `(`. With A B as positional
+    // arguments, `set -- $\<LF>\<LF>((1+2))` reports "command not found: 1+2"
+    // and leaves no fields, and `f p/$\<LF>\<LF>()/end` defines functions.
+    const twice = continuation.repeat(2);
+    for (const source of [
+      `$${twice}((1+2))`,
+      `p/$${twice}((1+2))x/end`,
+      `p/$${twice}()/end`,
+      `$${twice}(date)`,
+      `$${continuation.repeat(3)}(date)`,
+    ]) {
+      expectUnsupported(source, "zsh");
+    }
+    // One continuation, Zsh brackets, and the other shells keep joined facts.
+    expectSameAsJoined(`p/$${continuation}((1+2))x/end`, "zsh");
+    expectSameAsJoined(`p/$${continuation}(date)x/end`, "zsh");
+    expectSameAsJoined(`x$${twice}[1+2]`, "zsh");
+    for (const dialect of nonZsh) {
+      expectSameAsJoined(`p/$${twice}((1+2))x/end`, dialect);
+      expectSameAsJoined(`p/$${twice}(date)x/end`, dialect);
+    }
+  });
+
+  it("joins the continued Zsh tilde parameter", () => {
     // zsh -f prints <p/x> with root unset.
-    const options = { dialect: "zsh", context: "command-argument" } as const;
-    expect(
-      describeWord(word(`p$${continuation}~root/x`, "zsh"), options),
-    ).toMatchObject({
-      resolution: unsupported,
-      knownPrefix: "",
-      knownSuffix: "",
-      basename: { known: false },
-    });
+    expectSameAsJoined(`p$${continuation}~root/x`, "zsh");
   });
 
   it("keeps an escaped dollar literal beside a continuation", () => {
@@ -1763,12 +1797,17 @@ describe("line continuations immediately after a dollar", () => {
   });
 
   it.each(dialects)(
-    "withholds a continued dollar before a short parameter in %s",
+    "joins a continued dollar before a short parameter in %s",
     (dialect) => {
       // With x=X and y unset, the shell gives pX in both positions.
       const expanded = `p$${continuation}x`;
-      expectUnsupported(expanded, dialect);
-      expectUnsupported('"${y:-' + expanded + '}"', dialect);
+      expectSameAsJoined(expanded, dialect);
+      if (dialect === "zsh") {
+        // The parser keeps this operand's continued dollar as text (sh-ast#125).
+        expectUnsupported('"${y:-' + expanded + '}"', dialect);
+      } else {
+        expectSameAsJoined('"${y:-' + expanded + '}"', dialect);
+      }
       // A continuation in the name instead of after the dollar still expands xyz.
       const sameName = word(`"p$x${continuation}yz/end"`, dialect);
       const facts = describeWord(sameName, {
@@ -1780,41 +1819,34 @@ describe("line continuations immediately after a dollar", () => {
   );
 });
 
-describe("quoted CRLF lost by the parser", () => {
+describe("quoted CRLF kept by the parser", () => {
   it.each(["bash", "posix", "zsh", "mksh"] as const)(
-    "withholds text and edges under explicit %s when byte positions show a loss",
+    "resolves quoted CR bytes exactly under explicit %s",
     (dialect) => {
       const options = { dialect, context: "command-argument" } as const;
-      const unsupported = { static: false, reason: "unsupported" } as const;
-      // Both quote forms preserve 61 0d 0a 62 in the shell. The parser value
-      // drops 0d, so even the outside edges must be withheld for this word.
-      for (const source of [
-        "'a\r\nb'",
-        '"a\r\nb"',
-        '"\r\na"',
-        "pre/'é\r\n𐐀'/tail",
-      ]) {
+      // Both quote forms preserve 61 0d 0a 62 in the shell. sh-ast 0.14.0
+      // keeps the 0d in the literal value, so the text is exact.
+      for (const [source, text] of [
+        ["'a\r\nb'", "a\r\nb"],
+        ['"a\r\nb"', "a\r\nb"],
+        ['"\r\na"', "\r\na"],
+        ["pre/'é\r\n𐐀'/tail", "pre/é\r\n𐐀/tail"],
+      ] as const) {
         const input = word(source, dialect);
-        expect(resolveWord(input, options)).toEqual(unsupported);
+        expect(resolveWord(input, options)).toEqual({ static: true, text });
         expect(describeWord(input, options)).toMatchObject({
-          resolution: unsupported,
-          features: ["unsupported"],
-          knownPrefix: "",
-          knownSuffix: "",
-          basename: { known: false },
+          resolution: { static: true, text },
+          features: [],
+          knownPrefix: text,
+          knownSuffix: text,
         });
       }
       if (dialect !== "posix") {
-        expect(resolveWord(word("$'a\r\nb'", dialect), options)).toEqual(
-          unsupported,
-        );
+        expect(resolveWord(word("$'a\r\nb'", dialect), options)).toEqual({
+          static: true,
+          text: "a\r\nb",
+        });
       }
-      expect(
-        resolveWord(word("'a\r\nb'", dialect), { context: "command-argument" }),
-      ).toEqual({
-        static: true,
-        text: "a\nb",
-      });
     },
   );
 
@@ -1835,18 +1867,13 @@ describe("quoted CRLF lost by the parser", () => {
     }
   });
 
-  it("withholds a quoted command name when the parser drops its CR", () => {
+  it("resolves a quoted command name that keeps its CR", () => {
     const [site] = enumerateCommands(parseSync("command -- 'a\r\nb'"), {
       dialect: "bash",
     }).commands;
-    expect(site.argvFacts?.[2]?.resolution).toEqual({
-      static: false,
-      reason: "unsupported",
-    });
-    expect(resolveArgv0(site).effective).toEqual({
-      static: false,
-      reason: "unsupported",
-    });
+    const exact = { static: true, text: "a\r\nb" } as const;
+    expect(site.argvFacts?.[2]?.resolution).toEqual(exact);
+    expect(resolveArgv0(site).effective).toEqual(exact);
   });
 });
 

@@ -37,11 +37,11 @@ assert.deepEqual(
 );
 assert.deepEqual(site.argvFacts[1].basename, { known: true, text: "foo" });
 assert.deepEqual(site.argv[2], { static: true, text: "{a,b}" });
-const opaque = enumerateCommands(
+const subscript = enumerateCommands(
   parseSync('echo "${a[(r)$(printf foo)]}"', { Variant: LangZsh }),
 );
-assert.equal(opaque.commands.length, 1);
-assert.equal(opaque.uncertainties[0].reason, "opaque-zsh-subscript");
+assert.equal(subscript.commands.length, 2);
+assert.deepEqual(subscript.uncertainties, []);
 assert.ok(new ShAnalyzeMaxDepthError(500) instanceof ShAnalysisError);
 const copyCause = new RangeError("Maximum call stack size exceeded");
 const copyRefusal = new ShAnalyzeResourceError(
