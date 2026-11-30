@@ -46,6 +46,7 @@
     "test": "pnpm test:contracts && pnpm test:analysis && pnpm test:types",
     "check:release": "node --experimental-strip-types scripts/check-release.ts",
     "check:changesets": "node --experimental-strip-types scripts/check-changesets.ts",
+    "check:release-age": "node --experimental-strip-types scripts/check-release-age-exclusions.ts",
     "check:versions": "node --experimental-strip-types scripts/check-versions.ts",
     "version-packages": "pnpm check:changesets && pnpm check:versions && changeset version && pnpm check:versions",
     "release": "pnpm build && pnpm check && pnpm test && pnpm check:release && changeset publish",
