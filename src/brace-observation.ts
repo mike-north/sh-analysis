@@ -41,6 +41,48 @@ function retainedBrace(part: Node | null): "{" | "}" | undefined {
   return undefined;
 }
 
+/** A separator left inside a recognized list makes its alternatives uncertain. */
+function hasUnplacedBracePunctuation(part: Node | null): boolean {
+  if (part?.Type === "Lit")
+    return typeof part.Value === "string" && /[{},]/u.test(part.Value);
+  return (
+    part?.Type === "BraceExp" &&
+    part.Elems?.some((word) =>
+      word?.Parts?.some(hasUnplacedBracePunctuation),
+    ) === true
+  );
+}
+
+/** Bash can re-pair retained delimiters with neighboring brace lists. */
+function observeBashBraceGroups(word: Word): BraceObservation {
+  let retainedDepth = 0;
+  let retainedGroup = false;
+  let recognizedList = false;
+  for (const part of word.Parts ?? []) {
+    const delimiter = retainedBrace(part);
+    if (delimiter === "{") {
+      retainedDepth++;
+      retainedGroup = true;
+    } else if (delimiter === "}") {
+      if (retainedDepth === 0) return "unbounded";
+      retainedDepth--;
+    } else if (part?.Type === "BraceExp") {
+      recognizedList = true;
+      if (hasUnplacedBracePunctuation(part)) return "unbounded";
+    } else if (
+      part?.Type === "Lit" &&
+      typeof part.Value === "string" &&
+      (/[{}]/u.test(part.Value) ||
+        (retainedDepth === 0 && part.Value.includes(",")))
+    ) {
+      return "unbounded";
+    }
+  }
+  if (retainedDepth !== 0 || (retainedGroup && recognizedList))
+    return "unbounded";
+  return recognizedList ? word : false;
+}
+
 /** mksh expands a nested list only when the containing group also expands. */
 function observeMkshBraceGroups(word: Word): BraceObservation {
   let retainedDepth = 0;
@@ -101,6 +143,7 @@ export function observeBraces(
   dialect?: ResolveWordOptions["dialect"],
 ): BraceObservation {
   let candidate = false;
+  let unquotedClosing = false;
   let unquotedComma = false;
   let escaped = false;
   let escapeCrossesPart = false;
@@ -119,6 +162,8 @@ export function observeBraces(
         escaped = true;
       } else if (character === "{") {
         candidate = true;
+      } else if (character === "}") {
+        unquotedClosing = true;
       } else if (character === ",") {
         unquotedComma = true;
       }
@@ -127,9 +172,9 @@ export function observeBraces(
   if (escapeCrossesPart) {
     return "unsupported";
   }
-  if (!enabled || !candidate) {
-    return false;
-  }
+  if (!enabled) return false;
+  if (!candidate)
+    return dialect === "bash" && unquotedClosing ? "unbounded" : false;
   if (escaped) {
     // mksh needs an unquoted comma. Protected commas alone cannot form a list.
     if (dialect === "mksh" && !unquotedComma) return false;
@@ -144,6 +189,7 @@ export function observeBraces(
     }
     throw error;
   }
+  if (dialect === "bash") return observeBashBraceGroups(observed);
   if (dialect === "mksh") return observeMkshBraceGroups(observed);
   if (dialect === "zsh") return observeZshBraceGroups(observed);
   // SplitBraces' boolean reports processing, not necessarily a resulting BraceExp.

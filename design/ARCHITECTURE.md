@@ -55,10 +55,11 @@ field and either exact text or a fixed, nonempty component after the final slash
 
 - The tree comes from the `sh-ast` parser for the selected dialect. The caller
   supplies the enclosing word context and any known expansion suppression.
-- sh-ast 0.13.0 can drop the carriage return from quoted CRLF. When byte spans
-  expose missing quoted text, an explicit dialect yields `unsupported` and
-  withholds literal edges and the basename. Otherwise the analyzer has only
-  the text delivered by the parser. [sh-ast#127](https://github.com/mike-north/sh-ast/issues/127)
+- Facts hold for the text delivered by the parser. Input containing a raw
+  carriage return anywhere is outside the word-facts model until the parser
+  preserves it. This includes quotes, unquoted words, text mixed with
+  expansions, and heredoc bodies. The existing byte-span check still reports
+  `unsupported` when it detects missing quoted bytes. [sh-ast#127](https://github.com/mike-north/sh-ast/issues/127)
 - The shell runs a non-interactive script with default options. Bash uses
   normal mode and its defaults for failglob and extglob, and may enable
   nullglob. Native Zsh means `zsh -f` defaults, with EXTENDED_GLOB,
@@ -82,6 +83,12 @@ Globs stay at zero to unbounded fields. `filenameGeneration: false` suppresses
 pathname expansion and also suppresses braces in mksh. For heredoc bodies
 and delimiters pass `braceExpansion: false` alongside it. Scalar assignment
 values and POSIX mode suppress braces automatically in dialect-aware calls.
+
+Bash keeps finite list counts when the brace pass identifies balanced lists
+without leftover punctuation that can change their boundaries. Unmatched
+braces, unquoted commas outside groups in brace words, and retained groups
+mixed with or nested inside recognized lists yield a zero-to-unbounded field
+count and withhold literal edges. Quoted punctuation stays literal.
 
 mksh leaves an inner brace list literal when its enclosing group stays
 literal, as in `{{x,y}}`. Analysis uses the retained delimiters in the brace

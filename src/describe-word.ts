@@ -544,6 +544,11 @@ function missingWordFacts(): WordFacts {
  * outside the model. Other non-default options and caller-built or mutated
  * syntax are outside the guarantee. Unbounded cases retain no literal edge
  * guarantees.
+ * Facts hold for the text delivered by the parser. Input containing a raw
+ * carriage return anywhere, including quotes, unquoted words, text mixed
+ * with expansions, and heredoc bodies, is outside the model until
+ * {@link https://github.com/mike-north/sh-ast/issues/127 | sh-ast#127} is fixed.
+ * The byte-span check still reports unsupported when it detects missing quoted bytes.
  *
  * @param word - A Word node from sh-ast.
  * @param options - Assumptions about the shell and the position of the word.

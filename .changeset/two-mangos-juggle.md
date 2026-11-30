@@ -15,3 +15,5 @@ Widen mksh words containing equals and Zsh words containing parameter expansions
 Distinguish literal mksh nested brace groups from nested forms that can expand, and widen field bounds for the latter.
 
 Keep inactive Zsh lists after unmatched braces literal. Withhold explicit-dialect word text and edges when the parser's quote spans show that quoted CRLF bytes were lost.
+
+Widen Bash field bounds for irregular brace words and document the parser limitation for raw carriage returns.

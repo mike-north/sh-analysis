@@ -1603,3 +1603,48 @@ describe("quoted CRLF lost by the parser", () => {
     });
   });
 });
+
+describe("Bash irregular brace structure", () => {
+  const options = { dialect: "bash", context: "command-argument" } as const;
+
+  // Bash 5.3.9 prints eight and three fields for the two review cases.
+  // The additional probes produced the displayed counts despite literal or
+  // unmatched delimiters outside the parser's recognized lists.
+  it.each([
+    ["{a},{a,b,c}}{a,b..c}𐐀", 8],
+    ["{a}{a,},},", 3],
+    ["pre{a,b}}post", 2],
+    ["pre,{a,b}post", 2],
+    ["pre{a}{b,c}post", 2],
+    ["pre}post", 1],
+  ])("widens %s, observed as %i fields", (source) => {
+    expect(describeWord(word(source, "bash"), options)).toMatchObject({
+      resolution: { static: false, reason: "brace" },
+      fields: { min: 0, max: null },
+      knownPrefix: "",
+      knownSuffix: "",
+      basename: { known: false },
+    });
+  });
+
+  it.each([
+    ["pre{a,b}{c,d}post", 4],
+    ["{a,{b,c}}", 3],
+    ['{a,"b,c"}', 2],
+  ])("keeps %s at exactly %i fields", (source, count) => {
+    expect(describeWord(word(source, "bash"), options).fields).toEqual({
+      min: count,
+      max: count,
+    });
+  });
+
+  it.each(["one,two", "pre{a}post"])(
+    "keeps the literal word %s static",
+    (source) => {
+      expect(describeWord(word(source, "bash"), options)).toMatchObject({
+        resolution: { static: true, text: source },
+        fields: { min: 1, max: 1 },
+      });
+    },
+  );
+});
