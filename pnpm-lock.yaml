@@ -68,6 +68,9 @@ importers:
       semver:
         specifier: 7.8.6
         version: 7.8.6
+      sh-analysis-baseline:
+        specifier: npm:sh-analysis@0.3.0
+        version: sh-analysis@0.3.0
       syncpack:
         specifier: 15.3.2
         version: 15.3.2
@@ -2804,6 +2807,20 @@ packages:
     engines: { node: ">=10" }
     hasBin: true
 
+  sh-analysis@0.3.0:
+    resolution:
+      {
+        integrity: sha512-eNLSVOiRVvIf80amBr/yyETR1q6D6T8pECiiTDd/lAGIzpMx0Q/AHnzcYk4ex09v6+v+HDfOZDa+4EbpvIlfOQ==,
+      }
+    engines: { node: ^22.14.0 || >=24 }
+
+  sh-ast@0.12.0:
+    resolution:
+      {
+        integrity: sha512-ox9ZmXFAwoqirULczi8BNlBlcR0GvHerR0pJOZZvOo5ilhNE54I6LEhwhqnWlVkgK4Nt77wyb/GQHBrsIkZrlg==,
+      }
+    engines: { node: ^22.14.0 || >=24 }
+
   sh-ast@0.13.0:
     resolution:
       {
@@ -5005,6 +5022,12 @@ snapshots:
   semver@7.7.4: {}
 
   semver@7.8.6: {}
+
+  sh-analysis@0.3.0:
+    dependencies:
+      sh-ast: 0.12.0
+
+  sh-ast@0.12.0: {}
 
   sh-ast@0.13.0: {}
 

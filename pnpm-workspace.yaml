@@ -3,3 +3,5 @@ minimumReleaseAgeExclude:
   - sh-codemod
   - "@eslint-sh/*"
   - "@mike-north/*"
+  # The compatibility test pins this published oracle.
+  - sh-analysis@0.3.0

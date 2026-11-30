@@ -10,7 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { after } from "node:test";
 
 /** An isolated project prevents hostile fixtures from modifying the checked package or parallel runs. */
@@ -33,20 +33,21 @@ after(() => {
   rmSync(project, { recursive: true, force: true });
 });
 
-/** Fixtures stay inside the worktree so the real TypeScript project service owns their types. */
-function withFixture(
-  directory: string,
-  name: string,
+/** Each batch uses the real TypeScript project and checks every fixture path. */
+function withFixtures(
+  names: readonly string[],
   source: string,
-  inspect: (path: string) => void,
+  inspect: (paths: readonly string[]) => void,
 ): void {
-  mkdirSync(join(project, directory), { recursive: true });
-  const path = join(project, directory, name);
-  writeFileSync(path, source);
+  const paths = names.map((name) => join(project, name));
   try {
-    inspect(path);
+    for (const path of paths) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, source);
+    }
+    inspect(paths);
   } finally {
-    rmSync(path);
+    for (const path of paths) rmSync(path, { force: true });
   }
 }
 
@@ -88,24 +89,37 @@ function isLintMessage(value: unknown): value is ILintMessage {
   );
 }
 
-/** Malformed or missing diagnostics are failures, never evidence that lint enforced a rule. */
-function lintMessages(output: string): readonly ILintMessage[] {
+/** Require one validated diagnostic record for every path in the batch. */
+function lintMessages(
+  output: string,
+): ReadonlyMap<string, readonly ILintMessage[]> {
   const result: unknown = JSON.parse(output);
   assert.ok(isUnknownArray(result));
-  const [file] = result;
-  assert.ok(typeof file === "object" && file !== null && "messages" in file);
-  assert.ok(isUnknownArray(file.messages));
-  assert.ok(file.messages.every(isLintMessage));
-  return file.messages;
+  const messages = new Map<string, readonly ILintMessage[]>();
+  for (const file of result) {
+    assert.ok(
+      typeof file === "object" &&
+        file !== null &&
+        "filePath" in file &&
+        "messages" in file,
+    );
+    assert.ok(typeof file.filePath === "string");
+    assert.ok(isUnknownArray(file.messages));
+    assert.ok(file.messages.every(isLintMessage));
+    messages.set(file.filePath, file.messages);
+  }
+  return messages;
 }
 
 void test("lint rejects unsafe types and requires useful, used directive explanations across TypeScript files", () => {
-  for (const directory of ["src", "test"]) {
-    for (const extension of ["ts", "tsx", "mts", "cts"]) {
-      withFixture(
-        directory,
-        `tooling-fixture.${extension}`,
-        `
+  const names = ["src", "test"].flatMap((directory) =>
+    ["ts", "tsx", "mts", "cts"].map(
+      (extension) => `${directory}/tooling-fixture-${extension}.${extension}`,
+    ),
+  );
+  withFixtures(
+    names,
+    `
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const unsafe: any = JSON.parse('null');
 export function implicit(value) { return value; }
@@ -116,56 +130,70 @@ export const member: unknown = unsafe.member;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- No explicit any exists here.
 export const safe = 1;
 `,
-        (path) => {
-          const lint = run("pnpm", [
-            "exec",
-            "eslint",
-            path,
-            "--format",
-            "json",
-          ]);
-          assert.equal(lint.status, 1, lint.stderr || lint.stdout);
-          const messages = lintMessages(lint.stdout);
+    (paths) => {
+      const lint = run("pnpm", [
+        "exec",
+        "eslint",
+        ...paths,
+        "--format",
+        "json",
+      ]);
+      assert.equal(lint.status, 1, lint.stderr || lint.stdout);
+      const results = lintMessages(lint.stdout);
+      for (const path of paths) {
+        const messages = results.get(path);
+        assert.ok(messages, path);
+        assert.ok(
+          messages.some(
+            (message) =>
+              message.severity === 2 &&
+              message.message.includes("Unused eslint-disable"),
+          ),
+          `${path}: ${JSON.stringify(messages)}`,
+        );
+        const rules = messages.map((message) => message.ruleId);
+        for (const rule of [
+          "@eslint-community/eslint-comments/require-description",
+          "@typescript-eslint/no-unsafe-assignment",
+          "@typescript-eslint/no-unsafe-return",
+          "@typescript-eslint/no-unsafe-argument",
+          "@typescript-eslint/no-unsafe-call",
+          "@typescript-eslint/no-unsafe-member-access",
+        ]) {
           assert.ok(
-            messages.some(
-              (message) =>
-                message.severity === 2 &&
-                message.message.includes("Unused eslint-disable"),
-            ),
-            lint.stdout,
+            rules.includes(rule),
+            `${path}: missing ${rule}: ${lint.stdout}`,
           );
-          const rules = messages.map((message) => message.ruleId);
-          for (const rule of [
-            "@eslint-community/eslint-comments/require-description",
-            "@typescript-eslint/no-unsafe-assignment",
-            "@typescript-eslint/no-unsafe-return",
-            "@typescript-eslint/no-unsafe-argument",
-            "@typescript-eslint/no-unsafe-call",
-            "@typescript-eslint/no-unsafe-member-access",
-          ]) {
-            assert.ok(
-              rules.includes(rule),
-              `${path}: missing ${rule}: ${lint.stdout}`,
-            );
-          }
-          writeFileSync(path, "export const unsafe: any = 1;\n");
-          const explicit = run("pnpm", [
-            "exec",
-            "eslint",
-            path,
-            "--format",
-            "json",
-          ]);
-          assert.equal(explicit.status, 1, explicit.stderr || explicit.stdout);
-          assert.ok(
-            lintMessages(explicit.stdout).some(
+        }
+      }
+
+      for (const path of paths)
+        writeFileSync(path, "export const unsafe: any = 1;\n");
+      const explicit = run("pnpm", [
+        "exec",
+        "eslint",
+        ...paths,
+        "--format",
+        "json",
+      ]);
+      assert.equal(explicit.status, 1, explicit.stderr || explicit.stdout);
+      const explicitResults = lintMessages(explicit.stdout);
+      for (const path of paths) {
+        assert.ok(
+          explicitResults
+            .get(path)
+            ?.some(
               (message) =>
                 message.ruleId === "@typescript-eslint/no-explicit-any",
             ),
-          );
-          writeFileSync(
-            path,
-            `
+          path,
+        );
+      }
+
+      for (const path of paths) {
+        writeFileSync(
+          path,
+          `
 /** A callback fixture demonstrates the narrowly documented exception. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- This callback boundary intentionally accepts every JavaScript argument type.
 export type ICallback = (...args: any[]) => unknown;
@@ -173,34 +201,39 @@ export function narrow(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 `,
-          );
-          const safe = run("pnpm", [
-            "exec",
-            "eslint",
-            path,
-            "--max-warnings",
-            "0",
-          ]);
-          assert.equal(safe.status, 0, safe.stdout + safe.stderr);
-        },
-      );
-    }
-  }
+        );
+      }
+      const safe = run("pnpm", [
+        "exec",
+        "eslint",
+        ...paths,
+        "--max-warnings",
+        "0",
+      ]);
+      assert.equal(safe.status, 0, safe.stdout + safe.stderr);
+    },
+  );
 });
 
 void test("type checking rejects implicit any in source and tests", () => {
-  for (const directory of ["src", "test"]) {
-    withFixture(
-      directory,
-      "tooling-fixture.ts",
-      "export function identity(value) { return value; }\n",
-      () => {
-        const result = run("pnpm", ["check:typecheck"]);
-        assert.notEqual(result.status, 0);
-        assert.match(result.stdout + result.stderr, /TS7006/);
-      },
-    );
-  }
+  const names = ["src/tooling-fixture.ts", "test/tooling-fixture.ts"];
+  withFixtures(
+    names,
+    "export function identity(value) { return value; }\n",
+    () => {
+      const result = run("pnpm", ["check:typecheck"]);
+      assert.notEqual(result.status, 0);
+      const output = result.stdout + result.stderr;
+      for (const name of names) {
+        assert.ok(
+          output
+            .split("\n")
+            .some((line) => line.includes(name) && line.includes("TS7006")),
+          output,
+        );
+      }
+    },
+  );
 });
 
 void test("API review check rejects a new public export without rewriting the approved report", () => {
@@ -220,8 +253,6 @@ void test("API review check rejects a new public export without rewriting the ap
     assert.equal(readFileSync(reportPath, "utf8"), approved);
   } finally {
     writeFileSync(join(project, "src/index.ts"), entry);
-    const rebuild = run("pnpm", ["build"]);
-    assert.equal(rebuild.status, 0, rebuild.stdout + rebuild.stderr);
   }
 });
 
