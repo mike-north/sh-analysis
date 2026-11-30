@@ -4,18 +4,16 @@ import { LangZsh, parseSync } from "sh-ast";
 import { enumerateCommands } from "../../src/index.js";
 import { syntheticNode } from "./analyze-fixtures.js";
 
-it("reports upstream raw Zsh subscript uncertainty without inventing a nested command", () => {
+it("enumerates a command substitution inside a Zsh subscript pattern", () => {
+  // sh-ast 0.14.0 parses the flagged-subscript pattern as word parts, so the
+  // nested printf is a real command site rather than opaque text.
   const file = parseSync('echo "${a[(r)$(printf foo)]}"', { Variant: LangZsh });
   const inventory = enumerateCommands(file);
   expect(inventory.commands.map((site) => site.argv0)).toEqual([
     { static: true, text: "echo" },
+    { static: true, text: "printf" },
   ]);
-  expect(inventory.uncertainties).toHaveLength(1);
-  expect(inventory.uncertainties[0]).toMatchObject({
-    reason: "opaque-zsh-subscript",
-    node: { Type: "FlagsArithm" },
-    context: [],
-  });
+  expect(inventory.uncertainties).toEqual([]);
 });
 
 it("retains the exact opaque node and the surrounding command context", () => {
