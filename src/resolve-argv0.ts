@@ -4,14 +4,11 @@
  * a command is safe, permitted, installed, or guaranteed to execute successfully.
  */
 import { ShAnalyzeInvalidWrapperSpecError } from "./errors.js";
-import { describeWord } from "./describe-word.js";
+import { commandWordFacts } from "./describe-word.js";
 import { deepFreeze } from "./deep-freeze.js";
 import { nodeArray } from "./node-helpers.js";
 import type { CommandSite } from "./enumerate-commands.js";
-import {
-  commandWordOptions,
-  singleFieldAssignmentPrefix,
-} from "./resolve-word.js";
+import { singleFieldAssignmentPrefix } from "./resolve-word.js";
 import type { ResolveWordOptions, WordResolution } from "./resolve-word.js";
 
 /**
@@ -1606,16 +1603,14 @@ export function resolveArgv0(
   let indices: number[] | undefined;
   if (dialect !== undefined) {
     const args = site.node.Args ?? [];
-    const wordOptions = commandWordOptions(args, {
+    const wordFacts = commandWordFacts(args, {
       context: "command-argument",
       dialect,
     });
     const observed = dialect === site.dialect ? site.argvFacts : undefined;
     const present = site.argv.flatMap((resolution, index) => {
       const word = args[index];
-      const facts =
-        observed?.[index] ??
-        (word ? describeWord(word, wordOptions(index)) : undefined);
+      const facts = observed?.[index] ?? (word ? wordFacts(index) : undefined);
       return facts?.fields.max === 0
         ? []
         : [{ index, resolution: facts?.resolution ?? resolution }];

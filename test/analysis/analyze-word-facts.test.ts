@@ -1127,19 +1127,164 @@ describe("PR #26 round 3 shell regressions", () => {
           knownSuffix: "/x",
         });
       }
-      // Another adjacent subscript is an ordinary word in both shells.
-      expect(resolveWord(word("A[a[0]][b]=~/x", dialect), options)).toEqual({
-        static: true,
-        text: "A[a[0]][b]=~/x",
-      });
-      // Only mksh accepts the escaped bracket itself as the closing delimiter.
-      expect(
-        resolveWord(word(String.raw`A[foo\]=~/x`, dialect), options),
-      ).toEqual(
-        dialect === "mksh"
-          ? { static: false, reason: "tilde" }
-          : { static: true, text: "A[foo]=~/x" },
-      );
+      // mksh expands both forms. The bracket rule also widens them in Bash.
+      for (const source of ["A[a[0]][b]=~/x", String.raw`A[foo\]=~/x`]) {
+        expect(resolveWord(word(source, dialect), options)).toEqual({
+          static: false,
+          reason: "tilde",
+        });
+      }
     },
   );
+});
+
+describe("declaration and literal classes", () => {
+  function facts(source: string, dialect: Dialect) {
+    const { commands } = enumerateCommands(
+      parseSync(source, { Variant: variants[dialect] }),
+      { dialect },
+    );
+    return commands.at(-1)?.argvFacts?.at(-1);
+  }
+
+  it.each(["export", '"export"', '"$d"', '"$c" export'])(
+    "recognizes declarations through dash %s",
+    (utility) => {
+      // With d=export and c=command, dash assigns /home/probe/x in each case.
+      expect(facts(`${utility} A=~/x`, "posix")).toMatchObject({
+        resolution: { static: false, reason: "tilde" },
+        fields: { min: 1, max: 1 },
+      });
+    },
+  );
+
+  it("keeps both dash outcomes for a dynamic utility", () => {
+    // With d=export, A=* stays literal. With d=show and A=matched on disk,
+    // the argument is A=matched. A static ordinary utility keeps ordinary rules.
+    expect(facts('"$d" A=*', "posix")).toMatchObject({
+      resolution: { static: false, reason: "glob" },
+      fields: { min: 0, max: null },
+    });
+    expect(facts('"$d" A={a,b}', "posix")).toMatchObject({
+      resolution: { static: true, text: "A={a,b}" },
+      fields: { min: 1, max: 1 },
+    });
+    expect(facts("printf A=~/x", "posix")?.resolution).toEqual({
+      static: true,
+      text: "A=~/x",
+    });
+  });
+
+  it.each(["builtin export", "builtin typeset", '"export"', '"$d"'])(
+    "observes tilde in Zsh declaration arguments through %s",
+    (utility) => {
+      // zsh -f assigns /home/probe/x with d=export. Ordinary printf sees A=~/x.
+      expect(facts(`${utility} A=~/x`, "zsh")).toMatchObject({
+        resolution: { static: false, reason: "tilde" },
+        fields: { min: 1, max: 1 },
+      });
+      expect(facts("printf A=~/x", "zsh")?.resolution).toEqual({
+        static: true,
+        text: "A=~/x",
+      });
+    },
+  );
+
+  it("uses each shell's declaration and ordinary brace rules", () => {
+    // mksh assigns the literal {a,b} through plain command readonly/export.
+    // Via command -p or a dynamic ordinary utility, the brace list expands.
+    for (const utility of ["command readonly", "command export", '"export"']) {
+      expect(facts(`${utility} A={a,b}`, "mksh")).toMatchObject({
+        resolution: { static: true, text: "A={a,b}" },
+        fields: { min: 1, max: 1 },
+      });
+    }
+    expect(facts("command export A[1]={a,b}", "mksh")).toMatchObject({
+      resolution: { static: true, text: "A[1]={a,b}" },
+      fields: { min: 1, max: 1 },
+    });
+    expect(facts('"$d" A={a,b}', "mksh")).toMatchObject({
+      resolution: { static: false, reason: "brace" },
+      fields: { min: 1, max: 2 },
+    });
+    for (const [dialect, utility] of [
+      ["bash", "command export"],
+      ["mksh", "command -p export"],
+      ["zsh", "builtin export"],
+    ] as const) {
+      // These forms assign b from the two expanded operands A=a and A=b.
+      expect(facts(`${utility} A={a,b}`, dialect)).toMatchObject({
+        resolution: { static: false, reason: "brace" },
+        fields: { min: 2, max: 2 },
+      });
+    }
+  });
+
+  it.each(["bash", "mksh"] as const)(
+    "widens the whole bracket-shaped assignment class in %s",
+    (dialect) => {
+      // mksh prints these prefixes followed by /home/probe/x. Bash can leave
+      // them literal. Both dialects use the same conservative bracket rule.
+      for (const [source, prefix] of [
+        ["A[0=~/x", "A[0="],
+        [String.raw`A[a\[0]]=~/x`, "A[a[0]]="],
+        [String.raw`A\[0=~/x`, "A[0="],
+        [String.raw`A[0]\=~/x`, "A[0]="],
+        ['A"["0]=~/x', "A[0]="],
+        ["bad-name[0=~/x", "bad-name[0="],
+      ]) {
+        expect(
+          describeWord(word(source, dialect), {
+            dialect,
+            context: "command-argument",
+            filenameGeneration: false,
+          }),
+        ).toMatchObject({
+          resolution: { static: false, reason: "tilde" },
+          fields: { min: 1, max: 1 },
+          knownPrefix: prefix,
+          knownSuffix: "/x",
+        });
+      }
+      expect(facts("printf A[0=~/x", dialect)?.resolution).toEqual({
+        static: false,
+        reason: "tilde",
+      });
+      expect(
+        resolveWord(word('A[0]"="~/x', dialect), {
+          dialect,
+          context: "command-argument",
+          filenameGeneration: false,
+        }),
+      ).toEqual({ static: true, text: "A[0]=~/x" });
+    },
+  );
+
+  it("withholds Zsh facts for unrepresented Unicode parameters", () => {
+    // Native Zsh expands $α to three array members and can run printf via $α.
+    const options = { dialect: "zsh", context: "command-argument" } as const;
+    const unsupported = { static: false, reason: "unsupported" } as const;
+    for (const source of ["$α", "prefix$α/foo", '"$α"']) {
+      const input = word(source, "zsh");
+      expect(resolveWord(input, options)).toEqual(unsupported);
+      expect(describeWord(input, options)).toMatchObject({
+        resolution: unsupported,
+        fields: { min: 0, max: null },
+        basename: { known: false },
+        knownSuffix: "",
+      });
+    }
+    for (const source of [String.raw`\$α`, "'$α'"]) {
+      expect(resolveWord(word(source, "zsh"), options)).toEqual({
+        static: true,
+        text: "$α",
+      });
+    }
+    const [site] = enumerateCommands(
+      parseSync("α=printf; $α '%s\\n' OK", { Variant: LangZsh }),
+      options,
+    ).commands.filter(({ argv }) => argv.length > 1);
+    expect(site.argv0).toEqual(unsupported);
+    expect(resolveArgv0(site).effective).toEqual(unsupported);
+  });
 });

@@ -82,8 +82,26 @@ values and POSIX mode suppress braces automatically in dialect-aware calls.
 The binding can place part of a Zsh brace operand in the next literal. A brace
 observation across those adjacent records widens the field bound and withholds
 literal edges. mksh ANSI-C NUL can truncate even text following the quote.
-Dash treats assignments reached through `command export`, `command readonly`
-or `command local` as declaration operands.
+
+Inventory uses the effective shell utility to observe assignment-shaped
+operands (`NAME=`, `NAME+=`, and `NAME[...]=`). It recognizes `export`,
+`readonly`, `local`, `typeset`, `declare`, and `integer` where available in
+the dialect, including calls reached through `command` and `builtin`. It
+accounts for whether the wrapper preserves declaration expansion. For
+example, dash's `command -p` preserves it, plain mksh `command` preserves
+it, and Zsh `builtin` enables assignment tilde without suppressing ordinary
+brace expansion. An unresolved utility can put its operands in either
+context. Inventory combines the field bounds and expansion features and
+only keeps exact text or literal edges shared by both outcomes. A standalone
+`describeWord` call uses the supplied word context.
+
+Bash and mksh conservatively allow assignment tilde after an equals sign
+in an unquoted literal whenever a literal opening bracket precedes it. The
+rule covers incomplete brackets and backslash-escaped bracket text. It does
+not depend on matching a shell's subscript scanner. In Zsh, adjacent literal
+parts can represent an unparsed short Unicode parameter. An active dollar
+followed by non-ASCII text in those records yields unsupported resolution,
+unbounded fields, and no basename. See [sh-ast#126](https://github.com/mike-north/sh-ast/issues/126).
 
 The existing dialect-free `resolveWord`, inventory and argv0 path preserve
 their historical results. Dialect-specific word facts require an explicit

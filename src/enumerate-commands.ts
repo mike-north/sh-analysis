@@ -12,9 +12,9 @@ import type {
   Stmt,
 } from "sh-ast";
 import { isSyntaxNode, nodeArray } from "./node-helpers.js";
-import { describeWord, missingWordFacts } from "./describe-word.js";
+import { commandWordFacts } from "./describe-word.js";
 import type { WordFacts } from "./describe-word.js";
-import { commandWordOptions, resolveWord } from "./resolve-word.js";
+import { resolveWord } from "./resolve-word.js";
 import type { ResolveWordOptions, WordResolution } from "./resolve-word.js";
 
 /**
@@ -541,15 +541,11 @@ function visitCommand(
           );
           inventory.commands.push({ node: cmd, argv0: argv[0], argv, context });
         } else {
-          const wordOptions = commandWordOptions(args, {
+          const wordFacts = commandWordFacts(args, {
             context: "command-argument",
             dialect,
           });
-          const argvFacts = args.map((word, index) =>
-            word === null
-              ? missingWordFacts()
-              : describeWord(word, wordOptions(index)),
-          );
+          const argvFacts = args.map((_, index) => wordFacts(index));
           const argv = argvFacts.map(({ resolution }) => resolution);
           inventory.commands.push({
             node: cmd,

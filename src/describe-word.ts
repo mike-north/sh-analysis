@@ -14,11 +14,14 @@ import { observeBraces } from "./brace-observation.js";
 import { decodeUnquotedLit } from "./decode-lit.js";
 import { nodeArray } from "./node-helpers.js";
 import {
+  assignmentArgumentKind,
   canExpandBraces,
+  hasOpaqueZshParameter,
   hasUnquotedBracketExpression,
-  isDashDeclarationAssignment,
+  isProtectedDeclarationAssignment,
   resolveObservedWord,
   resolvePart,
+  resolveWord,
   wordFilenameExpansions,
 } from "./resolve-word.js";
 import type {
@@ -389,6 +392,10 @@ function summarize(
     observation.features.add("unsupported");
     observation.missing = true;
   }
+  if (dialect === "zsh" && hasOpaqueZshParameter(parts)) {
+    observation.features.add("unsupported");
+    observation.missing = true;
+  }
   if (
     quoting !== "dblquoted" &&
     observation.options.filenameGeneration !== false &&
@@ -480,8 +487,8 @@ function braceFields(
   return { min: count.total, max: count.total };
 }
 
-/** Observes a missing argument while retaining its slot in command inventory. @internal */
-export function missingWordFacts(): WordFacts {
+/** Observes a missing argument while retaining its slot in command inventory. */
+function missingWordFacts(): WordFacts {
   return {
     resolution: { static: false, reason: "unsupported" },
     features: ["unsupported"],
@@ -526,12 +533,14 @@ export function describeWord(
       `describeWord expects a "Word" node, got "${word.Type}"`,
     );
   }
+  const parts = nodeArray(word.Parts);
+  const braceExpansion = canExpandBraces(options, parts);
   const braces = word.Parts?.includes(null)
     ? "unsupported"
-    : observeBraces(word, canExpandBraces(options));
+    : observeBraces(word, braceExpansion);
   const resolution = resolveObservedWord(word, options, braces);
-  const declarationAssignment = isDashDeclarationAssignment(
-    nodeArray(word.Parts),
+  const declarationAssignment = isProtectedDeclarationAssignment(
+    parts,
     options,
   );
   const observation: Observation = {
@@ -555,7 +564,7 @@ export function describeWord(
   const braceParts =
     braces && braces !== "unsupported" ? braces.Parts : word.Parts;
   const expanded =
-    canExpandBraces(options) &&
+    braceExpansion &&
     ((braces !== false && braces !== "unsupported") ||
       (word.Parts?.some((part) => part?.Type === "BraceExp") ?? false));
   const glob =
@@ -611,5 +620,150 @@ export function describeWord(
     knownSuffix,
     basename,
     quoted,
+  };
+}
+
+/** Declaration utility names that can be reached by each shell. */
+const declarationUtilities: Record<
+  DescribeWordOptions["dialect"],
+  ReadonlySet<string>
+> = {
+  posix: new Set(["export", "readonly", "local"]),
+  bash: new Set(["export", "readonly", "local", "typeset", "declare"]),
+  mksh: new Set(["export", "readonly", "local", "typeset", "integer"]),
+  zsh: new Set([
+    "export",
+    "readonly",
+    "local",
+    "typeset",
+    "declare",
+    "integer",
+  ]),
+};
+
+/** Locate the utility and track whether a precommand preserves declaration expansion. */
+function declarationOperands(
+  args: readonly (Word | null)[],
+  options: DescribeWordOptions,
+): { first: number; certain: boolean } | undefined {
+  const { dialect } = options;
+  const text = (index: number): string | undefined => {
+    const word = args.at(index);
+    const resolved = word && resolveWord(word, options);
+    return resolved?.static ? resolved.text : undefined;
+  };
+  let index = 0;
+  let preservesDeclaration = true;
+  let utility = text(index);
+  while (utility === "command" || utility === "builtin") {
+    const command = utility === "command";
+    // Native Zsh's command selects external utilities. Dash has no builtin wrapper.
+    if (command ? dialect === "zsh" : dialect === "posix") return undefined;
+    utility = text(++index);
+    const firstOption = index;
+    while (command && utility !== undefined && /^-p+$/.test(utility))
+      utility = text(++index);
+    if (utility === "--" && dialect !== "zsh") utility = text(++index);
+    // mksh preserves declaration expansion only through unadorned command.
+    if (dialect === "mksh" && (!command || index !== firstOption))
+      preservesDeclaration = false;
+    // Remaining flags cannot name a declaration utility.
+    if (utility?.startsWith("-")) return undefined;
+  }
+  if (index >= args.length - 1) return undefined;
+  if (utility === undefined) return { first: index + 1, certain: false };
+  return preservesDeclaration && declarationUtilities[dialect].has(utility)
+    ? { first: index + 1, certain: true }
+    : undefined;
+}
+
+/** Keeps only the literal prefix or suffix shared by both expansion outcomes. */
+function sharedEdge(left: string, right: string, suffix = false): string {
+  let length = 0;
+  while (length < Math.min(left.length, right.length)) {
+    const index = suffix ? -length - 1 : length;
+    if (left.at(index) !== right.at(index)) break;
+    length++;
+  }
+  return suffix ? left.slice(left.length - length) : left.slice(0, length);
+}
+
+/** A dynamic utility can put the same word in either expansion context. */
+function combineDeclarationFacts(
+  ordinary: WordFacts,
+  declaration: WordFacts,
+): WordFacts {
+  const ordinaryResolution = ordinary.resolution;
+  const declarationResolution = declaration.resolution;
+  let resolution = ordinaryResolution.static
+    ? declarationResolution
+    : ordinaryResolution;
+  if (
+    ordinaryResolution.static &&
+    declarationResolution.static &&
+    ordinaryResolution.text !== declarationResolution.text
+  ) {
+    resolution = { static: false, reason: "unsupported" };
+  }
+  const fields = {
+    min: Math.min(ordinary.fields.min, declaration.fields.min),
+    max:
+      ordinary.fields.max === null || declaration.fields.max === null
+        ? null
+        : Math.max(ordinary.fields.max, declaration.fields.max),
+  };
+  const atMostOne = fields.max !== null && fields.max <= 1;
+  const basename = ordinary.basename;
+  return {
+    resolution,
+    features: resolution.static
+      ? []
+      : FEATURE_ORDER.filter(
+          (reason) =>
+            reason === resolution.reason ||
+            ordinary.features.includes(reason) ||
+            declaration.features.includes(reason),
+        ),
+    fields,
+    knownPrefix: atMostOne
+      ? sharedEdge(ordinary.knownPrefix, declaration.knownPrefix)
+      : "",
+    knownSuffix: atMostOne
+      ? sharedEdge(ordinary.knownSuffix, declaration.knownSuffix, true)
+      : "",
+    basename:
+      atMostOne &&
+      fields.min === 1 &&
+      basename.known &&
+      declaration.basename.known &&
+      basename.text === declaration.basename.text
+        ? basename
+        : { known: false },
+    quoted: ordinary.quoted || declaration.quoted,
+  };
+}
+
+/** Observe argument words with the declaration context supplied by their call. @internal */
+export function commandWordFacts(
+  args: readonly (Word | null)[],
+  options: DescribeWordOptions,
+): (index: number) => WordFacts {
+  const operands = declarationOperands(args, options);
+  const declaration = { ...options, context: "declaration-argument" } as const;
+  return (index) => {
+    const word = args.at(index);
+    if (word == null) return missingWordFacts();
+    if (operands === undefined || index < operands.first)
+      return describeWord(word, options);
+    const assignment = assignmentArgumentKind(nodeArray(word.Parts));
+    if (assignment === undefined) return describeWord(word, options);
+    const declared = describeWord(word, declaration);
+    // Dash does not recognize append or indexed names as scalar assignments.
+    if (
+      operands.certain &&
+      (options.dialect !== "posix" || assignment === "scalar")
+    )
+      return declared;
+    return combineDeclarationFacts(describeWord(word, options), declared);
   };
 }
