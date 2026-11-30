@@ -65,6 +65,7 @@ expectError(
 const wordOptions: analysis.ResolveWordOptions = {
   context: "command-argument",
   dialect: "zsh",
+  braceExpansion: false,
 };
 const facts = analysis.describeWord({ Type: "Word", Parts: null }, wordOptions);
 expectType<analysis.WordFacts>(facts);
@@ -84,4 +85,11 @@ expectType<Argv0Resolution>(
 );
 expectError(
   analysis.describeWord({ Type: "Word", Parts: null }, { dialect: "dash" }),
+);
+
+expectType<WordResolution>(
+  analysis.resolveWord(
+    { Type: "Word", Parts: null },
+    { context: "declaration-argument", dialect: "posix" },
+  ),
 );

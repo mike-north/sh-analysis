@@ -33,6 +33,23 @@ Description
 </th></tr></thead>
 <tbody><tr><td>
 
+[braceExpansion?](./sh-analysis.resolvewordoptions.braceexpansion.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+boolean
+
+</td><td>
+
+_(Optional)_ Whether brace expansion applies in the enclosing syntax. Set to `false` for heredoc delimiters or bodies, independently of filename generation. Scalar assignment values and POSIX mode already suppress brace expansion.
+
+</td></tr>
+<tr><td>
+
 [context?](./sh-analysis.resolvewordoptions.context.md)
 
 </td><td>
@@ -41,15 +58,15 @@ Description
 
 </td><td>
 
-"command-argument" \| "assignment-value"
+"command-argument" \| "assignment-value" \| "declaration-argument"
 
 </td><td>
 
-_(Optional)_ Which grammar position `word` occupies. Both positions allow tilde expansion at the start of the word.
+_(Optional)_ Which grammar position `word` occupies. All positions allow tilde expansion at the start of the word.
 
-- `'command-argument'` — a simple-command word. In normal Bash mode, assignment-shaped arguments such as `ARG=~/x` and `ARG=a:~/x` can expand an unquoted tilde after the assignment operator or a colon in the value. Ordinary arguments such as `a:~/x` keep that tilde literal. - `'assignment-value'` — the value side of a shell assignment (e.g. the `/foo:~/bar` in `PATH=/foo:~/bar`<!-- -->). Bash additionally expands an unquoted tilde immediately following an unquoted colon in the value. POSIX sh and mksh follow the same rule for unquoted colons. Zsh can also expand a tilde after an escaped colon or before a quoted or escaped slash.
+- `'command-argument'` — a simple-command word. In normal Bash mode and mksh, assignment-shaped arguments such as `ARG=~/x` and `ARG=a:~/x` can expand an unquoted tilde after the assignment operator or a colon in the value. Ordinary arguments such as `a:~/x` keep that tilde literal. - `'declaration-argument'` — a command operand in a known declaration position, such as an assignment after dash's `command export`<!-- -->. - `'assignment-value'` — the value side of a shell assignment (e.g. the `/foo:~/bar` in `PATH=/foo:~/bar`<!-- -->). Bash additionally expands an unquoted tilde immediately following an unquoted colon in the value. POSIX sh and mksh follow the same rule for unquoted colons. Zsh can also expand a tilde after a quoted or escaped colon or before a quoted or escaped slash. Scalar assignments suppress brace expansion.
 
-Both positions also establish the escape rules for top-level `Lit` parts. With the option omitted, either position can trigger a tilde result, and a top-level literal with a backslash can report `'unsupported'` because the enclosing escape rules are unknown.
+These positions also establish the escape rules for top-level `Lit` parts. With the option omitted, either position can trigger a tilde result, and a top-level literal with a backslash can report `'unsupported'` because the enclosing escape rules are unknown.
 
 </td></tr>
 <tr><td>

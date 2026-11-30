@@ -16,6 +16,8 @@
  * @internal
  */
 
+import type { ResolveWordOptions } from "./resolve-word.js";
+
 /**
  * Unescaped characters with glob meaning across dialects: `*` and `?`.
  * Zsh pattern groups and qualifiers are enabled separately. Bracket expressions
@@ -43,6 +45,8 @@ export interface UnquotedLitResult {
   readonly text: string;
   /** An unescaped character with possible glob meaning. */
   readonly hasGlob: boolean;
+  /** An unpaired backslash at the end of this literal. */
+  readonly danglingEscape: boolean;
   /**
    * Every unescaped `[` or `]` in `raw`, concatenated in source order (e.g.
    * `raw`'s unescaped occurrences in `"a[b]c]"` yield `"[]]"`). A caller
@@ -69,11 +73,13 @@ export interface UnquotedLitResult {
  */
 export function decodeUnquotedLit(
   raw: string,
-  zshPatterns = true,
+  dialect?: ResolveWordOptions["dialect"],
 ): UnquotedLitResult {
   let text = "";
   let hasGlob = false;
   let brackets = "";
+  let danglingEscape = false;
+  const zshPatterns = dialect === undefined || dialect === "zsh";
   let i = 0;
   while (i < raw.length) {
     const ch = raw[i];
@@ -85,7 +91,15 @@ export function decodeUnquotedLit(
       i += 2;
       continue;
     }
-    if (GLOB_METACHARACTERS.has(ch) || (zshPatterns && ch === "(")) {
+    if (ch === "\\") {
+      danglingEscape = true;
+      if (dialect === "zsh" || dialect === "mksh") break;
+    }
+    if (
+      GLOB_METACHARACTERS.has(ch) ||
+      (zshPatterns &&
+        (ch === "(" || (ch === "<" && /^<\d*-\d*>/.test(raw.slice(i)))))
+    ) {
       hasGlob = true;
     }
     if (BRACKET_CHARACTERS.has(ch)) {
@@ -94,7 +108,7 @@ export function decodeUnquotedLit(
     text += ch;
     i += 1;
   }
-  return { text, hasGlob, brackets };
+  return { text, hasGlob, brackets, danglingEscape };
 }
 
 /** Characters that a backslash can escape inside double quotes. */

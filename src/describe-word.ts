@@ -2,6 +2,7 @@
 import {
   AlternateUnset,
   AlternateUnsetOrNull,
+  Comma,
   DefaultUnset,
   DefaultUnsetOrNull,
   OptOn,
@@ -11,7 +12,9 @@ import { observeBraces } from "./brace-observation.js";
 import { decodeUnquotedLit } from "./decode-lit.js";
 import { nodeArray } from "./node-helpers.js";
 import {
+  canExpandBraces,
   hasUnquotedBracketExpression,
+  hasZshEqualsExpansion,
   resolveObservedWord,
   resolvePart,
   wordTildes,
@@ -79,6 +82,10 @@ interface Observation {
   generatedGlob: boolean;
   /** Missing syntax, unlike an unrepresentable quoted string, prevents a field count. */
   missing: boolean;
+  /** The adjacent syntax records disagree with native Zsh's expansion boundary. */
+  opaqueBraceOperand: boolean;
+  /** mksh's NUL handling can discard text following an ANSI-C quote. */
+  truncatesWord: boolean;
 }
 
 /** Builds a fragment with fixed literal text, optionally retained even when empty. */
@@ -141,6 +148,11 @@ function parameter(
     part.NestedParam &&
     summarizePart(part.NestedParam, quoting, observation, []);
   const subscript = listSubscript(part);
+  const zshRange =
+    zshPossible &&
+    !quoted &&
+    part.Index?.Type === "BinaryArithm" &&
+    part.Index.Op === Comma;
   const special = part.Param?.Value;
   const explicitSplit = zshPossible && part.Split === OptOn;
   const explicitGlob = zshPossible && part.GlobSubst === OptOn && !quoted;
@@ -155,6 +167,7 @@ function parameter(
       !part.IsSet &&
       (special === "@" ||
         subscript === "@" ||
+        zshRange ||
         (!quoted && zsh && (special === "*" || subscript === "*")) ||
         part.Excl ||
         value?.many === true ||
@@ -185,11 +198,18 @@ function tildeLiteral(
   observation: Observation,
 ): Fragment {
   observation.features.add("tilde");
-  const prefix = decodeUnquotedLit(raw.slice(0, tildes[0].offset)).text;
-  const suffix = decodeUnquotedLit(
-    afterTilde(raw, tildes[tildes.length - 1]),
-  ).text;
   const dialect = observation.options.dialect;
+  const prefix = decodeUnquotedLit(
+    raw.slice(0, tildes[0].offset),
+    dialect,
+  ).text;
+  const tail = decodeUnquotedLit(
+    afterTilde(raw, tildes[tildes.length - 1]),
+    dialect,
+  );
+  const suffix = tail.danglingEscape && dialect === undefined ? "" : tail.text;
+  if (tail.danglingEscape && dialect === undefined)
+    observation.features.add("unsupported");
   // Bash and native Zsh preserve an empty HOME as one field. Dash and
   // mksh can remove a bare tilde, but a literal suffix still anchors it.
   return {
@@ -225,7 +245,11 @@ function summarizePart(
       const inner = summarize(part, "dblquoted", observation);
       if (part.Dollar) {
         features.add("locale");
-        return dynamic(inner.required || !inner.many, inner.many);
+        // Bash expands translated text in double quotes, so a catalog can
+        // supply a list expansion such as $@ even if the source has a scalar.
+        return options.dialect === "bash" || options.dialect === undefined
+          ? dynamic(false, true)
+          : dynamic(inner.required || !inner.many, inner.many);
       }
       inner.required ||= !inner.many;
       return inner;
@@ -270,7 +294,32 @@ function summarizePart(
       part.Type === "SglQuoted" || result.text !== "",
     );
   features.add(result.reason);
+  observation.truncatesWord ||= result.truncatesWord === true;
   return dynamic(part.Type === "SglQuoted", part.Type !== "SglQuoted");
+}
+
+/**
+ * The binding can leave the end of Zsh's unquoted brace-list operand in the next
+ * literal. When these adjacent records form a brace list under splitBraces, the
+ * apparent literal boundary cannot support a suffix or a finite field bound.
+ */
+function opaqueZshBraceOperand(part: Node, next: Node | undefined): boolean {
+  if (
+    part.Type !== "ParamExp" ||
+    next?.Type !== "Lit" ||
+    typeof next.Value !== "string" ||
+    !next.Value.startsWith("}") ||
+    !part.Rbrace.IsValid ||
+    !next.ValuePos.IsValid ||
+    next.ValuePos.Offset !== part.Rbrace.Offset + 1
+  )
+    return false;
+  const operand = valueOperand(part);
+  return (
+    operand !== null &&
+    observeBraces({ Type: "Word", Parts: [...(operand.Parts ?? []), next] }) !==
+      false
+  );
 }
 
 /** Accumulates field properties and features across adjacent syntax parts. */
@@ -282,9 +331,14 @@ function summarize(
   const parts = nodeArray(word.Parts);
   const tildes =
     quoting === "dblquoted" ? [] : wordTildes(parts, observation.options);
-  const zshPatterns =
-    observation.options.dialect === undefined ||
-    observation.options.dialect === "zsh";
+  const { dialect } = observation.options;
+  const unquoted = quoting !== "dblquoted";
+  const zshBraceOperands =
+    unquoted &&
+    (dialect === undefined || dialect === "zsh") &&
+    canExpandBraces(observation.options);
+  const equalsExpansion =
+    unquoted && hasZshEqualsExpansion(parts, observation.options);
   let merged = literal("");
   if (word.Parts?.includes(null)) {
     observation.features.add("unsupported");
@@ -303,20 +357,27 @@ function summarize(
       observation.options.filenameGeneration !== false &&
       part.Type === "Lit" &&
       typeof part.Value === "string" &&
-      decodeUnquotedLit(part.Value, zshPatterns).hasGlob
+      decodeUnquotedLit(part.Value, dialect).hasGlob
     )
       observation.features.add("glob");
+    if (zshBraceOperands && opaqueZshBraceOperand(part, parts.at(index + 1))) {
+      observation.opaqueBraceOperand = true;
+      observation.features.add("brace");
+    }
     const start = tildeIndex;
     while (tildes[tildeIndex]?.part === index) tildeIndex++;
-    merged = append(
-      merged,
-      summarizePart(
-        part,
-        quoting,
-        observation,
-        tildes.slice(start, tildeIndex),
-      ),
+    const fragment = summarizePart(
+      part,
+      quoting,
+      observation,
+      tildes.slice(start, tildeIndex),
     );
+    if (index === 0 && equalsExpansion) {
+      observation.features.add("expansion");
+      merged = dynamic(true);
+      continue;
+    }
+    merged = append(merged, fragment);
   }
   return merged;
 }
@@ -419,7 +480,7 @@ export function describeWord(
   }
   const braces = word.Parts?.includes(null)
     ? "unsupported"
-    : observeBraces(word, options.dialect !== "posix");
+    : observeBraces(word, canExpandBraces(options));
   const resolution = resolveObservedWord(word, options, braces);
   const observation: Observation = {
     options,
@@ -427,6 +488,8 @@ export function describeWord(
     quoted: false,
     generatedGlob: false,
     missing: false,
+    opaqueBraceOperand: false,
+    truncatesWord: false,
   };
   const fragment = summarize(
     word,
@@ -438,16 +501,24 @@ export function describeWord(
   const braceParts =
     braces && braces !== "unsupported" ? braces.Parts : word.Parts;
   const expanded =
-    (braces !== false && braces !== "unsupported") ||
-    (word.Parts?.some((part) => part?.Type === "BraceExp") ?? false);
+    canExpandBraces(options) &&
+    ((braces !== false && braces !== "unsupported") ||
+      (word.Parts?.some((part) => part?.Type === "BraceExp") ?? false));
   const glob = options.filenameGeneration !== false && features.has("glob");
   const nullglobFromExpansion =
     options.filenameGeneration !== false &&
     observation.generatedGlob &&
     (options.dialect === "bash" || options.dialect === undefined);
   let fields: WordFacts["fields"];
-  if (resolution.static) fields = { min: 1, max: 1 };
-  else if (observation.missing || braces === "unsupported" || glob)
+  if (resolution.static) {
+    const count = fragment.required ? 1 : 0;
+    fields = { min: count, max: count };
+  } else if (
+    observation.missing ||
+    observation.opaqueBraceOperand ||
+    braces === "unsupported" ||
+    glob
+  )
     fields = { min: 0, max: null };
   else if (expanded) fields = braceFields(braceParts, observation);
   else
@@ -464,7 +535,7 @@ export function describeWord(
       : "";
   const knownSuffix = resolution.static
     ? resolution.text
-    : edges
+    : edges && !observation.truncatesWord
       ? fragment.suffix
       : "";
   const slash = knownSuffix.lastIndexOf("/");

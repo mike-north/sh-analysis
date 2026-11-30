@@ -10,7 +10,7 @@ function resolution(escaped: string) {
   const call = file.Stmts?.[0]?.Cmd;
   if (call?.Type !== "CallExpr" || !call.Args?.[2])
     throw new Error("missing byte-escape argument");
-  return resolveWord(call.Args[2]);
+  return resolveWord(call.Args[2], { dialect: "bash" });
 }
 
 it.each([

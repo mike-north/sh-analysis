@@ -14,6 +14,7 @@ import type {
 import { isSyntaxNode, nodeArray } from "./node-helpers.js";
 import { describeWord, missingWordFacts } from "./describe-word.js";
 import type { WordFacts } from "./describe-word.js";
+import { commandWordOptions } from "./resolve-word.js";
 import type { ResolveWordOptions, WordResolution } from "./resolve-word.js";
 
 /**
@@ -529,10 +530,11 @@ function visitCommand(
       // unsupported argument, not permission to shift later words left.
       const args = cmd.Args ?? [];
       if (args.length > 0) {
-        const argvFacts = args.map((word) =>
+        const wordOptions = commandWordOptions(args, inventory.wordOptions);
+        const argvFacts = args.map((word, index) =>
           word === null
             ? missingWordFacts()
-            : describeWord(word, inventory.wordOptions),
+            : describeWord(word, wordOptions(index)),
         );
         const argv = argvFacts.map(({ resolution }) => resolution);
         inventory.commands.push({

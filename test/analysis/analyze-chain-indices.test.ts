@@ -66,12 +66,12 @@ describe("resolveArgv0 argument provenance", () => {
       chain: ["sudo", "<unknown-flag>"],
     },
     {
-      source: "env A=1 =value rm",
+      source: "env A=1 '=value' rm",
       indices: [0, 2],
       chain: ["env", "<ambiguous-assignment>"],
     },
     {
-      source: "env -- =value rm",
+      source: "env -- '=value' rm",
       indices: [0, 2],
       chain: ["env", "<ambiguous-assignment>"],
     },

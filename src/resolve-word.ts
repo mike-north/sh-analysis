@@ -1,5 +1,5 @@
 /** Resolves faithful upstream word records without evaluating shell expansions. */
-import type { Node } from "sh-ast";
+import type { Node, Word } from "sh-ast";
 import { observeBraces } from "./brace-observation.js";
 import { decodeAnsiCString } from "./ansi-c-escapes.js";
 import { decodeDblQuotedLit, decodeUnquotedLit } from "./decode-lit.js";
@@ -13,7 +13,8 @@ import { nodeArray } from "./node-helpers.js";
  *   `CmdSubst` (command substitution, either `$(...)` or backtick form), an
  *   `ArithmExp` (`$((expr))`), or a `ProcSubst` (`<(cmd)`/`>(cmd)`) part:
  *   its value depends on program state (variables, command output, process
- *   substitution) that only exists at run time.
+ *   substitution) that only exists at run time. Zsh's leading unquoted
+ *   equals expansion also depends on runtime command lookup.
  * - `'tilde'` — an unquoted, unescaped `~` can trigger tilde expansion.
  *   This includes a word-initial tilde, plus eligible tildes after `:` in assignment values
  *   or after `=` or `:` in assignment-shaped command arguments. The result
@@ -21,7 +22,8 @@ import { nodeArray } from "./node-helpers.js";
  *   {@link ResolveWordOptions.context} for the applicable positions.
  * - `'glob'` — an `ExtGlob` part or possible filename generation from
  *   unquoted literal text. The literal check recognizes unescaped `*`,
- *   `?`, and `(` for Zsh pattern groups or qualifiers. It also recognizes
+ *   `?`, and Zsh's `(` for pattern groups or qualifiers and `<1-3>` style
+ *   numeric ranges. It also recognizes
  *   a bracket expression when an unquoted `[` has a later unquoted `]`
  *   in the same word. The result depends on the filesystem at run time.
  * - `'brace'` — the word contains a `BraceExp` part or the pinned upstream
@@ -38,6 +40,7 @@ import { nodeArray } from "./node-helpers.js";
  *   children, so `$"hi $x"` reports `'locale'`.
  * - `'unsupported'` — the input cannot support an exact Unicode-text claim:
  *   a literal contains a backslash whose meaning depends on missing context;
+ *   supported shells disagree on an ANSI-C escape or a terminal backslash;
  *   an escape crosses caller-constructed word-part boundaries; a brace candidate
  *   has escape handling this analyzer cannot trust; a word contains nil/typed
  *   nil parts or byte-valued strings; or ANSI-C quoting produces NUL, non-ASCII
@@ -98,20 +101,23 @@ export type WordResolution =
  */
 export interface ResolveWordOptions {
   /**
-   * Which grammar position `word` occupies. Both positions allow
+   * Which grammar position `word` occupies. All positions allow
    * tilde expansion at the start of the word.
    *
-   * - `'command-argument'` — a simple-command word. In normal Bash mode,
+   * - `'command-argument'` — a simple-command word. In normal Bash mode and mksh,
    *   assignment-shaped arguments such as `ARG=~/x` and `ARG=a:~/x` can
    *   expand an unquoted tilde after the assignment operator or a colon
    *   in the value. Ordinary arguments such as `a:~/x` keep that tilde literal.
+   * - `'declaration-argument'` — a command operand in a known declaration
+   *   position, such as an assignment after dash's `command export`.
    * - `'assignment-value'` — the value side of a shell assignment (e.g.
    *   the `/foo:~/bar` in `PATH=/foo:~/bar`). Bash additionally expands an
    *   unquoted tilde immediately following an unquoted colon in the value.
    *   POSIX sh and mksh follow the same rule for unquoted colons. Zsh can
-   *   also expand a tilde after an escaped colon or before a quoted or escaped slash.
+   *   also expand a tilde after a quoted or escaped colon or before a quoted
+   *   or escaped slash. Scalar assignments suppress brace expansion.
    *
-   * Both positions also establish the escape rules for top-level `Lit` parts.
+   * These positions also establish the escape rules for top-level `Lit` parts.
    * With the option omitted, either position can trigger a tilde result, and
    * a top-level literal with a backslash can report `'unsupported'` because
    * the enclosing escape rules are unknown.
@@ -119,7 +125,8 @@ export interface ResolveWordOptions {
    * @see https://www.gnu.org/software/bash/manual/bash.html#Tilde-Expansion
    * @see https://zsh.sourceforge.io/Doc/Release/Expansion.html#Filename-Expansion
    */
-  readonly context?: "command-argument" | "assignment-value";
+  readonly context?:
+    "command-argument" | "assignment-value" | "declaration-argument";
   /**
    * Shell expansion rules to assume. Bash means normal, non-POSIX mode.
    * Zsh means native defaults, including SH_WORD_SPLIT and GLOB_SUBST off.
@@ -127,6 +134,12 @@ export interface ResolveWordOptions {
    * expansion. An omitted dialect uses the conservative cross-shell rules.
    */
   readonly dialect?: "posix" | "bash" | "mksh" | "zsh";
+  /**
+   * Whether brace expansion applies in the enclosing syntax. Set to `false`
+   * for heredoc delimiters or bodies, independently of filename generation.
+   * Scalar assignment values and POSIX mode already suppress brace expansion.
+   */
+  readonly braceExpansion?: boolean;
   /**
    * Whether to check literal text for filename generation. Defaults to
    * `true`, which covers possible Zsh pattern groups and glob qualifiers
@@ -153,6 +166,7 @@ interface PartOk {
 interface PartFail {
   readonly ok: false;
   readonly reason: WordResolutionReason;
+  readonly truncatesWord?: true;
 }
 /** Internal resolution preserves the first reason text cannot be determined. */
 type PartResult = PartOk | PartFail;
@@ -192,10 +206,16 @@ export function wordTildes(
   const { context, dialect } = options ?? {};
   const assignmentPrefix =
     context !== "assignment-value" &&
-    (dialect === undefined || dialect === "bash")
+    (context === "declaration-argument" ||
+      dialect === undefined ||
+      dialect === "bash" ||
+      dialect === "mksh")
       ? scalarAssignmentPrefix(first)
       : undefined;
-  if (context === "command-argument" && assignmentPrefix === undefined)
+  if (
+    (context === "command-argument" || context === "declaration-argument") &&
+    assignmentPrefix === undefined
+  )
     return starts;
 
   const zshAssignment =
@@ -206,7 +226,7 @@ export function wordTildes(
   let pending: TildeStart | undefined;
   for (const [index, part] of parts.entries()) {
     if (part.Type !== "Lit") {
-      followsDelimiter = false;
+      followsDelimiter = zshAssignment && endsWithQuotedColon(part);
       pending = undefined;
       continue;
     }
@@ -237,6 +257,70 @@ export function wordTildes(
   }
   if (pending) starts.push(pending);
   return starts;
+}
+
+/** Zsh can use a colon protected inside a literal quote as an assignment delimiter. */
+function endsWithQuotedColon(part: Node): boolean {
+  if ((part.Type !== "SglQuoted" && part.Type !== "DblQuoted") || part.Dollar)
+    return false;
+  const literal = resolvePart(part, "unquoted", false, "zsh");
+  return literal.ok && literal.text.endsWith(":");
+}
+
+/** Whether this word occupies a position where literal brace lists can expand. @internal */
+export function canExpandBraces(options?: ResolveWordOptions): boolean {
+  return (
+    options?.braceExpansion !== false &&
+    options?.context !== "assignment-value" &&
+    options?.dialect !== "posix"
+  );
+}
+
+/** Zsh filename expansion can substitute an executable path for a leading unquoted equals sign. @internal */
+export function hasZshEqualsExpansion(
+  parts: readonly Node[],
+  options?: ResolveWordOptions,
+): boolean {
+  if (options?.dialect !== undefined && options.dialect !== "zsh") return false;
+  const first = parts.at(0);
+  return (
+    first?.Type === "Lit" &&
+    typeof first.Value === "string" &&
+    first.Value.startsWith("=") &&
+    (first.Value.length > 1 || parts.length > 1)
+  );
+}
+
+/** Dash's command builtin preserves assignment expansion for known declaration utilities. */
+function dashDeclarationStart(args: readonly (Word | null)[]): number {
+  const options = { context: "command-argument", dialect: "posix" } as const;
+  const text = (index: number): string | undefined => {
+    const arg = args.at(index);
+    const result = arg && resolveWord(arg, options);
+    return result?.static ? result.text : undefined;
+  };
+  let index = 0;
+  while (text(index) === "command") {
+    index++;
+    while (text(index) === "-p") index++;
+    if (text(index) === "--") index++;
+  }
+  if (index === 0) return args.length;
+  const command = text(index);
+  return command === "export" || command === "readonly"
+    ? index + 1
+    : args.length;
+}
+
+/** Supplies the lexical context of each argument to inventory and argv0 re-observation. @internal */
+export function commandWordOptions(
+  args: readonly (Word | null)[],
+  options: ResolveWordOptions,
+): (index: number) => ResolveWordOptions {
+  const start =
+    options.dialect === "posix" ? dashDeclarationStart(args) : args.length;
+  const declaration = { ...options, context: "declaration-argument" } as const;
+  return (index) => (index >= start ? declaration : options);
 }
 
 /** Identifies the scalar assignment prefix represented in the leading literal. */
@@ -300,16 +384,16 @@ export function resolvePart(
       if (quoting === "dblquoted") {
         return { ok: true, text: decodeDblQuotedLit(raw) };
       }
-      const { text, hasGlob } = decodeUnquotedLit(
-        raw,
-        dialect === undefined || dialect === "zsh",
-      );
+      const { text, hasGlob, danglingEscape } = decodeUnquotedLit(raw, dialect);
       if (filenameGeneration && hasGlob) {
         return { ok: false, reason: "glob" };
       }
       // A bare Lit can also come from a heredoc or quoted parameter operand,
       // where a backslash can survive unquoting.
-      if (quoting === "unknown" && raw.includes("\\")) {
+      if (
+        (quoting === "unknown" && raw.includes("\\")) ||
+        (danglingEscape && dialect === undefined)
+      ) {
         return { ok: false, reason: "unsupported" };
       }
       return { ok: true, text };
@@ -323,7 +407,7 @@ export function resolvePart(
       // v3.13.1's `syntax.SglQuoted.Dollar bool`); plain single-quoted
       // text ('...') never has any escapes interpreted at all.
       if (part.Dollar) {
-        const decoded = decodeAnsiCString(raw);
+        const decoded = decodeAnsiCString(raw, dialect);
         // Explicit Bash mode leaves the encoding of non-ASCII ANSI-C
         // text open. The context-free API preserves literal multibyte text.
         return dialect === "bash" &&
@@ -441,7 +525,7 @@ export function resolveObservedWord(
   if (parts.length === 0) {
     return { static: true, text: "" };
   }
-  braces ??= observeBraces(word, options?.dialect !== "posix");
+  braces ??= observeBraces(word, canExpandBraces(options));
   if (braces === "unsupported") {
     return { static: false, reason: "unsupported" };
   }
@@ -451,6 +535,8 @@ export function resolveObservedWord(
   if (wordTildes(parts, options).length > 0) {
     return { static: false, reason: "tilde" };
   }
+  if (hasZshEqualsExpansion(parts, options))
+    return { static: false, reason: "expansion" };
   const filenameGeneration = options?.filenameGeneration !== false;
   if (filenameGeneration && hasUnquotedBracketExpression(parts)) {
     return { static: false, reason: "glob" };

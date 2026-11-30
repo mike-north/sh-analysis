@@ -93,14 +93,18 @@ $'tab\there'       {"static":true,"text":"tab\there"}
 
 Quotes and escapes are removed for you. When calling `resolveWord(word)` directly, pass
 `{ context: "assignment-value" }` for the value in `NAME=value` or `{ context: "command-argument" }`
-for a simple-command word. In normal Bash mode, assignment-shaped arguments such as `NAME=~/x`
-and `NAME=a:~/x` can expand tildes.
+for a simple-command word. In normal Bash mode and mksh, assignment-shaped
+arguments such as `NAME=~/x` and `NAME=a:~/x` can expand tildes. Pass
+`{ context: "declaration-argument" }` for an operand in a known declaration
+position. Command inventory recognizes dash's `command export` and
+`command readonly` with the POSIX dialect.
 
-A bare word is checked for possible filename generation, including Zsh pattern groups and glob
-qualifiers. Pass `{ filenameGeneration: false }` when the enclosing syntax suppresses filename
-generation, as with heredoc bodies and heredoc delimiters. Escape decoding is independent of this
-option. A detached literal with a backslash can return `unsupported` when the enclosing escape
-rules are unknown.
+A bare word is checked for possible filename generation, including Zsh
+pattern groups, glob qualifiers and numeric ranges. Pass
+`{ filenameGeneration: false }` when globbing is suppressed. For heredoc
+delimiters and bodies, also pass `braceExpansion: false`. Scalar assignments
+suppress braces through `context: "assignment-value"`. A detached literal
+with a backslash can return `unsupported` when its escape rules are unknown.
 
 An operand detached from inside a double-quoted parameter expansion loses the enclosing quoting
 context. Its resolved text can differ from the shell's output. Pass the enclosing word to observe
@@ -128,11 +132,12 @@ site.argvFacts[1].basename; // { known: true, text: "foo" }
 
 Set `dialect` to `"posix"`, `"bash"`, `"mksh"` or `"zsh"` on
 `resolveWord`, `describeWord` or `enumerateCommands`. The dialect sets expansion
-assumptions for the syntax already parsed by `sh-ast`. Bash uses normal mode
-and expands command arguments like `ARG=~/x`. POSIX, mksh and Zsh leave that
-argument literal. POSIX mode skips brace expansion. Native Zsh assumes
+assumptions for the syntax already parsed by `sh-ast`. Bash uses normal mode.
+POSIX mode follows dash and skips brace expansion. Native Zsh assumes
 `SH_WORD_SPLIT` and `GLOB_SUBST` are off, so an unquoted scalar `$x` has bounds
-of zero to one field. Omit the dialect for conservative cross-shell results.
+of zero to one field. Its unquoted array ranges can produce several fields.
+Omit the dialect for conservative cross-shell results. Shells that disagree
+on the meaning of an ANSI-C escape or dangling backslash yield `unsupported`.
 `resolveArgv0(site, { dialect })` can also re-observe a site's argument words
 under the selected dialect before it follows wrappers.
 
@@ -293,7 +298,7 @@ up `PATH`. When the answer depends on run time, you get `static: false` and a re
 | `{ static: false, reason: "unsupported" }`          | An escape can't be turned into exact text, such as `$'\xff'` or `$'\0'`             |
 | `{ static: false, reason: "embedded-command" }`     | The command is inside a string, as in `bash -c '…'` or `env -S '…'`                 |
 | `{ static: false, reason: "unknown-flag" }`         | A wrapper flag isn't modelled, so the wrapped command can't be located              |
-| `{ static: false, reason: "ambiguous-assignment" }` | `env =value` behaves differently across `env` implementations                       |
+| `{ static: false, reason: "ambiguous-assignment" }` | `env '=value'` behaves differently across `env` implementations                     |
 
 A few more things to keep in mind:
 

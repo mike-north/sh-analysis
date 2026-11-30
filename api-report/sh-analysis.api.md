@@ -133,7 +133,8 @@ export function resolveWord(word: Node_2, options?: ResolveWordOptions): WordRes
 
 // @public
 export interface ResolveWordOptions {
-    readonly context?: "command-argument" | "assignment-value";
+    readonly braceExpansion?: boolean;
+    readonly context?: "command-argument" | "assignment-value" | "declaration-argument";
     readonly dialect?: "posix" | "bash" | "mksh" | "zsh";
     readonly filenameGeneration?: boolean;
 }

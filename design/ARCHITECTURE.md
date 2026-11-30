@@ -54,25 +54,42 @@ containing the final slash followed by nonempty text.
 
 Field bounds describe successful expansion, with a null maximum for an
 unbounded count. Ordinary quoted expansions retain one field. Quoted list
-forms such as `"$@"` can produce zero or many. Unquoted parameter, command and
-arithmetic substitutions can split, including numeric output when Bash's
-`IFS` contains digits. Native Zsh assumes `SH_WORD_SPLIT` and `GLOB_SUBST` are
-off, and the scalar bound assumes a scalar value unless the syntax indicates
-list expansion. A literal fragment can keep a field present. Bash's
-`nullglob` can still remove it when unquoted expansion supplies a pattern.
-`filenameGeneration: false` suppresses filename generation in the bound.
+forms such as `"$@"` can produce zero or many. A Bash locale catalog can turn
+`$"msg"` into a quoted list expansion. A caller-built empty unquoted literal
+yields zero fields. An explicitly empty quote retains one field. In mksh,
+ANSI-C NUL can truncate the entire word, including text after the quote.
+The cross-shell observation also withholds suffix and basename in that case.
 
-Literal brace lists use the binding's alternatives with brace expansion
-enabled. An omitted dialect includes the literal POSIX field in its bound.
-Dynamic alternatives and sequences retain wider bounds. POSIX mode skips brace
-expansion and follows dash for shell-specific behavior. Bash mode assumes
-normal mode and expands assignment-shaped command arguments. POSIX,
-mksh and Zsh leave these command arguments literal. In actual assignment
-values, Zsh also recognizes escaped colons and quoted or escaped slashes.
-An omitted dialect keeps the existing cross-shell resolution behavior.
-Explicit Bash mode conservatively classifies non-ASCII ANSI-C text as
-locale-dependent. A bare tilde can disappear with an empty `HOME` in dash and
-mksh.
+Unquoted parameter, command and arithmetic substitutions can split,
+including numeric output when Bash's `IFS` contains digits. Native Zsh
+assumes `SH_WORD_SPLIT` and `GLOB_SUBST` are off, and the scalar bound applies
+unless syntax indicates a list, including an unquoted array range. Zsh
+leading equals expansion depends on command lookup. Numeric globs and
+other patterns can match many paths or disappear under nullglob.
+`filenameGeneration: false` suppresses pathname expansion in the bound.
+
+Literal brace lists use the binding's alternatives. An omitted dialect
+includes the literal POSIX field in its bound. Dynamic alternatives and
+sequences retain wider bounds. The binding can separate the final brace
+of a Zsh default value into an adjacent literal. When its brace observation
+detects that case, the field count and literal edges remain uncertain.
+Scalar assignment values and POSIX mode suppress braces automatically.
+Pass `braceExpansion: false` for heredoc delimiters and bodies.
+
+Bash normal mode and mksh expand assignment-shaped command arguments.
+Dash also expands assignment operands of `command export` and
+`command readonly`. Inventory and argv0 re-observation use the
+`declaration-argument` context for those dash operands. In actual
+assignment values, Zsh also recognizes quoted or escaped colons and
+quoted or escaped slashes. A bare tilde can disappear with an empty
+`HOME` in dash and mksh.
+
+When the dialect is omitted, dialect-specific expansion remains possible.
+Where the supported shells give different text for an ANSI-C escape or
+dangling unquoted backslash, the resolution is `unsupported`. Dash 0.5.12
+parses ANSI-C source spelling as an ordinary single quote preceded by a
+literal dollar. Explicit Bash mode conservatively classifies non-ASCII
+ANSI-C text as locale-dependent.
 
 ## Command inventory
 

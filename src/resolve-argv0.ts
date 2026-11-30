@@ -7,7 +7,11 @@ import { ShAnalyzeInvalidWrapperSpecError } from "./errors.js";
 import { deepFreeze } from "./deep-freeze.js";
 import { nodeArray } from "./node-helpers.js";
 import type { CommandSite } from "./enumerate-commands.js";
-import { resolveWord, singleFieldAssignmentPrefix } from "./resolve-word.js";
+import {
+  commandWordOptions,
+  resolveWord,
+  singleFieldAssignmentPrefix,
+} from "./resolve-word.js";
 import type { ResolveWordOptions, WordResolution } from "./resolve-word.js";
 
 /**
@@ -1593,14 +1597,17 @@ export function resolveArgv0(
   }
   const assignmentsSkipped = nodeArray(site.node.Assigns).length;
   const dialect = options?.dialect;
+  const args = site.node.Args ?? [];
+  const wordOptions = commandWordOptions(args, {
+    context: "command-argument",
+    ...(dialect !== undefined && { dialect }),
+  });
   const argv =
     dialect === undefined
       ? site.argv
       : site.argv.map((resolution, index) => {
-          const word = site.node.Args?.[index];
-          return word
-            ? resolveWord(word, { context: "command-argument", dialect })
-            : resolution;
+          const word = args.at(index);
+          return word ? resolveWord(word, wordOptions(index)) : resolution;
         });
   const chain: Argv0ChainWord[] = [];
   // Provenance is captured at discovery, so repeated text and skipped operands are unambiguous.
