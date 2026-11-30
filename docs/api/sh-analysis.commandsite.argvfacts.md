@@ -4,10 +4,10 @@
 
 ## CommandSite.argvFacts property
 
-Per-word facts aligned with argv and the original Args array.
+Per-word facts aligned with argv and Args, present when inventory has a dialect.
 
 **Signature:**
 
 ```typescript
-readonly argvFacts: readonly WordFacts[];
+readonly argvFacts?: readonly WordFacts[];
 ```

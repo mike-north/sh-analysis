@@ -33,7 +33,7 @@ Description
 </th></tr></thead>
 <tbody><tr><td>
 
-[dialect?](./sh-analysis.enumeratecommandsoptions.dialect.md)
+[dialect](./sh-analysis.enumeratecommandsoptions.dialect.md)
 
 </td><td>
 
@@ -45,7 +45,7 @@ NonNullable&lt;[ResolveWordOptions](./sh-analysis.resolvewordoptions.md)<!-- -->
 
 </td><td>
 
-_(Optional)_ Expansion rules used for every argument word. See [ResolveWordOptions.dialect](./sh-analysis.resolvewordoptions.dialect.md)<!-- -->.
+Dialect used for every argument word. Passing it also requests per-word facts.
 
 </td></tr>
 </tbody></table>

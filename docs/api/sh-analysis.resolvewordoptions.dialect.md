@@ -4,7 +4,7 @@
 
 ## ResolveWordOptions.dialect property
 
-Shell expansion rules to assume. Bash means normal, non-POSIX mode. Zsh means native defaults, including SH\_WORD\_SPLIT and GLOB\_SUBST off. POSIX follows dash for behavior outside the standard and skips brace expansion. An omitted dialect uses the conservative cross-shell rules.
+Shell expansion rules to assume. Bash means normal, non-POSIX mode. Zsh means native defaults, including SH\_WORD\_SPLIT and GLOB\_SUBST off. POSIX follows dash and skips brace expansion. Omitting the dialect preserves the historical resolution rules.
 
 **Signature:**
 

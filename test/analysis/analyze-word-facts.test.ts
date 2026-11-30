@@ -16,6 +16,7 @@ import {
   resolveWord,
 } from "../../src/index.js";
 import type {
+  DescribeWordOptions,
   ResolveWordOptions,
   WordResolutionReason,
 } from "../../src/index.js";
@@ -147,10 +148,8 @@ describe("word facts", () => {
     {
       source: "$dir/foo",
       dialect: "zsh",
-      fields: [1, 1],
+      fields: [1, null],
       features: ["expansion"],
-      suffix: "/foo",
-      basename: "foo",
     },
     {
       source: '"prefix${x}/foo"',
@@ -256,7 +255,12 @@ describe("word facts", () => {
       fields: [0, null],
       features: ["expansion"],
     },
-    { source: "$x", dialect: "zsh", fields: [0, 1], features: ["expansion"] },
+    {
+      source: "$x",
+      dialect: "zsh",
+      fields: [0, null],
+      features: ["expansion"],
+    },
     {
       source: "$(printf 'a b')",
       dialect: "zsh",
@@ -329,7 +333,7 @@ describe("word facts", () => {
   ];
 
   it.each(cases)("$dialect $source -> $fields", (row) => {
-    const options: ResolveWordOptions = {
+    const options: DescribeWordOptions = {
       dialect: row.dialect,
       context: "command-argument",
       ...(row.filenameGeneration === false && { filenameGeneration: false }),
@@ -396,11 +400,7 @@ describe("word facts", () => {
     },
   );
 
-  it("uses the conservative assumptions when the dialect is omitted", () => {
-    expect(describeWord(word("$x", "zsh")).fields).toEqual({
-      min: 0,
-      max: null,
-    });
+  it("retains the historical resolver rules when the dialect is omitted", () => {
     expect(resolveWord(word("x(N)", "zsh"))).toEqual({
       static: false,
       reason: "glob",
@@ -408,10 +408,6 @@ describe("word facts", () => {
     expect(resolveWord(word("x(N)", "zsh"), { dialect: "bash" })).toEqual({
       static: true,
       text: "x(N)",
-    });
-    expect(describeWord(word("{a,b}", "posix")).fields).toEqual({
-      min: 1,
-      max: 2,
     });
     expect(resolveWord(word("{a,b}", "posix"))).toEqual({
       static: false,
@@ -433,11 +429,11 @@ describe("word facts", () => {
     expect(outer.argv[1]).toEqual({ static: true, text: "ARG=~/x" });
     expect(inner.argv[1]).toEqual({ static: true, text: "{a,b}" });
     for (const site of [outer, inner]) {
-      expect(site.argv).toEqual(
-        site.argvFacts.map((facts) => facts.resolution),
-      );
-      expect(site.argvFacts).toHaveLength(site.node.Args?.length ?? 0);
-      expect(site.argv0).toBe(site.argvFacts[0].resolution);
+      const facts = site.argvFacts;
+      if (!facts) throw new Error("missing dialect word facts");
+      expect(site.argv).toEqual(facts.map(({ resolution }) => resolution));
+      expect(facts).toHaveLength(site.node.Args?.length ?? 0);
+      expect(site.argv0).toBe(facts[0].resolution);
     }
   });
 
@@ -468,18 +464,21 @@ describe("PR #26 shell regressions", () => {
     const file = parseSync('command -- =printf "%s\\n" OK', {
       Variant: LangZsh,
     });
-    for (const options of [{}, { dialect: "zsh" }] as const) {
-      const [site] = enumerateCommands(file, options).commands;
-      expect(site.argvFacts[2]).toMatchObject({
-        resolution: { static: false, reason: "expansion" },
-        features: ["expansion"],
-        basename: { known: false },
-      });
-      expect(resolveArgv0(site, options).effective).toEqual({
-        static: false,
-        reason: "expansion",
-      });
-    }
+    const [zsh] = enumerateCommands(file, { dialect: "zsh" }).commands;
+    expect(zsh.argvFacts?.[2]).toMatchObject({
+      resolution: { static: false, reason: "expansion" },
+      features: ["expansion"],
+      basename: { known: false },
+    });
+    expect(resolveArgv0(zsh).effective).toEqual({
+      static: false,
+      reason: "expansion",
+    });
+    const [legacy] = enumerateCommands(file).commands;
+    expect(resolveArgv0(legacy).effective).toEqual({
+      static: true,
+      text: "=printf",
+    });
     for (const dialect of ["bash", "posix", "mksh"] as const) {
       const [site] = enumerateCommands(file, { dialect }).commands;
       expect(resolveArgv0(site, { dialect }).effective).toEqual({
@@ -492,16 +491,15 @@ describe("PR #26 shell regressions", () => {
   // Zsh 5.9 matched a1 and a2 for the first pattern and zero files under NULL_GLOB for the second.
   it.each(["a<1-3>", "no<1-3>"])("observes the numeric glob %s", (pattern) => {
     const input = word(pattern, "zsh");
-    for (const options of [
-      argument,
-      { ...argument, dialect: "zsh" },
-    ] as const) {
-      expect(describeWord(input, options)).toMatchObject({
-        resolution: { static: false, reason: "glob" },
-        fields: { min: 0, max: null },
-        basename: { known: false },
-      });
-    }
+    expect(describeWord(input, { ...argument, dialect: "zsh" })).toMatchObject({
+      resolution: { static: false, reason: "glob" },
+      fields: { min: 0, max: null },
+      basename: { known: false },
+    });
+    expect(resolveWord(input, argument)).toEqual({
+      static: true,
+      text: pattern,
+    });
     for (const dialect of ["bash", "posix"] as const) {
       expect(resolveWord(input, { ...argument, dialect })).toEqual({
         static: true,
@@ -519,7 +517,7 @@ describe("PR #26 shell regressions", () => {
       parseSync("f ARG=~/x ARG+=~/x", { Variant: LangMirBSDKorn }),
       { dialect: "mksh" },
     ).commands;
-    expect(site.argvFacts.slice(1)).toMatchObject([
+    expect(site.argvFacts?.slice(1)).toMatchObject([
       {
         resolution: { static: false, reason: "tilde" },
         fields: { min: 1, max: 1 },
@@ -544,7 +542,7 @@ describe("PR #26 shell regressions", () => {
       parseSync(`${command} ARG=~/x`, { Variant: LangPOSIX }),
       { dialect: "posix" },
     ).commands;
-    expect(site.argvFacts.at(-1)).toMatchObject({
+    expect(site.argvFacts?.at(-1)).toMatchObject({
       resolution: { static: false, reason: "tilde" },
       fields: { min: 1, max: 1 },
     });
@@ -555,8 +553,8 @@ describe("PR #26 shell regressions", () => {
     const input = word('p":"~/x', "zsh", true);
     const context = { context: "assignment-value" } as const;
     expect(resolveWord(input, context)).toEqual({
-      static: false,
-      reason: "tilde",
+      static: true,
+      text: "p:~/x",
     });
     expect(resolveWord(input, { ...context, dialect: "zsh" })).toEqual({
       static: false,
@@ -603,17 +601,14 @@ describe("PR #26 shell regressions", () => {
   // mksh R59 prints <abc>, Bash prints <abc/foo>, and Zsh preserves the NUL before /foo.
   it("withholds text past the possible mksh NUL truncation", () => {
     const input = word(String.raw`$'abc\u0000'/foo`, "mksh");
-    for (const options of [
-      argument,
-      { ...argument, dialect: "mksh" },
-    ] as const) {
-      expect(describeWord(input, options)).toMatchObject({
+    expect(describeWord(input, { ...argument, dialect: "mksh" })).toMatchObject(
+      {
         resolution: { static: false, reason: "unsupported" },
         fields: { min: 1, max: 1 },
         knownSuffix: "",
         basename: { known: false },
-      });
-    }
+      },
+    );
     for (const dialect of ["bash", "zsh"] as const) {
       expect(describeWord(input, { ...argument, dialect })).toMatchObject({
         knownSuffix: "/foo",
@@ -629,7 +624,7 @@ describe("PR #26 shell regressions", () => {
     [String.raw`$'\x041'`, "\x041", String.raw`$\x041`, "\x041", "A"],
     [String.raw`$'\q'`, String.raw`\q`, String.raw`$\q`, "q", "q"],
   ])(
-    "applies native ANSI-C escapes and keeps the omitted dialect conservative for %s",
+    "applies native ANSI-C escapes and keeps the omitted dialect compatible for %s",
     (source, bash, posix, zsh, mksh) => {
       const expected = { bash, posix, zsh, mksh };
       for (const dialect of ["bash", "posix", "zsh", "mksh"] as const) {
@@ -638,8 +633,8 @@ describe("PR #26 shell regressions", () => {
         ).toEqual({ static: true, text: expected[dialect] });
       }
       expect(resolveWord(word(source), argument)).toEqual({
-        static: false,
-        reason: "unsupported",
+        static: true,
+        text: bash,
       });
     },
   );
@@ -647,17 +642,14 @@ describe("PR #26 shell regressions", () => {
   // A Bash 5.3.9 gettext catalog translating msg to $@ produces zero or two fields.
   it("accounts for expansion after Bash locale translation", () => {
     const input = word('$"msg"');
-    for (const options of [
-      argument,
-      { ...argument, dialect: "bash" },
-    ] as const) {
-      expect(describeWord(input, options)).toMatchObject({
+    expect(describeWord(input, { ...argument, dialect: "bash" })).toMatchObject(
+      {
         resolution: { static: false, reason: "locale" },
         fields: { min: 0, max: null },
         knownPrefix: "",
         knownSuffix: "",
-      });
-    }
+      },
+    );
   });
 
   // Bash, Zsh and mksh print one scalar assignment value <{a,b}>.
@@ -666,8 +658,8 @@ describe("PR #26 shell regressions", () => {
     (dialect) => {
       const input = word("{a,b}", dialect, true);
       expect(resolveWord(input, { context: "assignment-value" })).toEqual({
-        static: true,
-        text: "{a,b}",
+        static: false,
+        reason: "brace",
       });
       expect(
         describeWord(input, { context: "assignment-value", dialect }),
@@ -686,7 +678,7 @@ describe("PR #26 shell regressions", () => {
     const body = parseSync("cat <<'EOF'\n{a,b}\nEOF\n").Stmts?.[0]?.Redirs?.[0]
       ?.Hdoc;
     if (!delimiter || !body) throw new Error("missing heredoc words");
-    const options: ResolveWordOptions = {
+    const options: DescribeWordOptions = {
       dialect: "bash",
       filenameGeneration: false,
       braceExpansion: false,
@@ -719,8 +711,8 @@ describe("PR #26 shell regressions", () => {
       });
     }
     expect(resolveWord(input, argument)).toEqual({
-      static: false,
-      reason: "unsupported",
+      static: true,
+      text: "abc\\",
     });
     expect(resolveWord(word("abc\\\\"), argument)).toEqual({
       static: true,
@@ -750,3 +742,242 @@ describe("PR #26 shell regressions", () => {
     ).toEqual({ min: 1, max: 1 });
   });
 });
+
+describe("PR #26 round 2 shell regressions", () => {
+  const bash = { dialect: "bash", context: "command-argument" } as const;
+  const zsh = { dialect: "zsh", context: "command-argument" } as const;
+
+  it("keeps the original dialect-free resolution and omits argv facts", () => {
+    // This is the historical contract for Bash-shaped syntax. Dash traces $printf.
+    const source = String.raw`command -- $'printf' '%s\n' OK`;
+    const [legacy] = enumerateCommands(parseSync(source)).commands;
+    expect(legacy).not.toHaveProperty("argvFacts");
+    expect(legacy).not.toHaveProperty("dialect");
+    expect(resolveArgv0(legacy).effective).toEqual({
+      static: true,
+      text: "printf",
+    });
+    const [dash] = enumerateCommands(
+      parseSync(source, { Variant: LangPOSIX }),
+      { dialect: "posix" },
+    ).commands;
+    expect(resolveArgv0(dash).effective).toEqual({
+      static: true,
+      text: "$printf",
+    });
+  });
+
+  it("retains the Bash dialect while following env assignments", () => {
+    // Bash 5.3.9 traces one A=/home/probe/x\q operand and prints OK.
+    const [site] = enumerateCommands(
+      parseSync(String.raw`env -i A=~/x$'\q' /usr/bin/printf '%s\n' OK`),
+      { dialect: "bash" },
+    ).commands;
+    expect(site.dialect).toBe("bash");
+    expect(resolveArgv0(site).effective).toEqual({
+      static: true,
+      text: "/usr/bin/printf",
+    });
+  });
+
+  it("keeps the original wrapper scan for dialect-free ANSI-C syntax", () => {
+    // Bash, dash, Zsh and mksh all print OK, passing one A= operand with shell-specific bytes.
+    const [site] = enumerateCommands(
+      parseSync(String.raw`env -i A=$'\q' /usr/bin/printf '%s\n' OK`),
+    ).commands;
+    expect(resolveArgv0(site).effective).toEqual({
+      static: true,
+      text: "/usr/bin/printf",
+    });
+  });
+
+  it("widens a brace list containing a Bash translation", () => {
+    // Bash with msg → $@ prints 3 <a> <a> <b>, and 1 <a> with no initial arguments.
+    expect(describeWord(word('{a,$"msg"}'), bash).fields).toEqual({
+      min: 0,
+      max: null,
+    });
+  });
+
+  it.each(["${x:-a{b,c}d}/foo", "${x:=x{a,b}}/foo"])(
+    "withholds edges through a Zsh brace operand %s",
+    (source) => {
+      // Zsh gives <abd> <acd/foo> or a single <xa xb/foo> with x unset, and <yes/foo> with x set.
+      expect(describeWord(word(source, "zsh"), zsh)).toMatchObject({
+        fields: { min: 0, max: null },
+        knownSuffix: "",
+        basename: { known: false },
+      });
+    },
+  );
+
+  it("recognizes a Zsh assignment filename prefix after a colon and an empty fragment", () => {
+    // Zsh expands all four test spellings with x unset. Setting x=val leaves val~/x or val=printf.
+    const options = { dialect: "zsh", context: "assignment-value" } as const;
+    const input = word('p:""~/x', "zsh", true);
+    expect(resolveWord(input, options)).toEqual({
+      static: false,
+      reason: "tilde",
+    });
+    expect(resolveWord(word("p:=printf", "zsh", true), options)).toEqual({
+      static: false,
+      reason: "expansion",
+    });
+    const dynamic = describeWord(word("p:$x~/x", "zsh", true), options);
+    expect(dynamic.features).toContain("tilde");
+    expect(dynamic.knownSuffix).not.toContain("~");
+    expect(
+      describeWord(word("p:$x=printf", "zsh", true), options).knownSuffix,
+    ).not.toContain("=printf");
+  });
+
+  it.each([String.raw`$'\C'/foo`, String.raw`$'\M'/foo`])(
+    "removes a terminal Zsh ANSI-C control introducer in %s",
+    (source) => {
+      // Zsh 5.9 prints </foo> in both cases.
+      expect(describeWord(word(source, "zsh"), zsh).resolution).toEqual({
+        static: true,
+        text: "/foo",
+      });
+    },
+  );
+
+  it("uses dash declaration semantics for local and suppresses globs only for assignments", () => {
+    // Dash traces command local ARG=/home/probe/x inside a function.
+    const options = { dialect: "posix" } as const;
+    const [local] = enumerateCommands(
+      parseSync("f() { command local ARG=~/x; }", { Variant: LangPOSIX }),
+      options,
+    ).commands;
+    expect(local.argv[2]).toEqual({ static: false, reason: "tilde" });
+    // With A=matched present, dash traces command export A=* and prints <*>.
+    const [exported, ordinary] = enumerateCommands(
+      parseSync("command export A=*; set -- A=*", { Variant: LangPOSIX }),
+      options,
+    ).commands;
+    expect(exported.argvFacts?.[2]).toMatchObject({
+      resolution: { static: true, text: "A=*" },
+      fields: { min: 1, max: 1 },
+    });
+    expect(ordinary.argv[2]).toEqual({ static: false, reason: "glob" });
+    // x='a b'; command export A=$x traces one assignment retaining the space.
+    const [expanded] = enumerateCommands(
+      parseSync("command export A=$x", { Variant: LangPOSIX }),
+      options,
+    ).commands;
+    expect(expanded.argvFacts?.[2]?.fields).toEqual({ min: 1, max: 1 });
+  });
+
+  it.each(["bash", "mksh"] as const)(
+    "expands tildes in indexed %s assignment words under noglob",
+    (dialect) => {
+      // Both shells print <A[0]=/home/probe/x> and <A[0]+=/home/probe/x>.
+      for (const [source, knownPrefix] of [
+        ["A[0]=~/x", "A[0]="],
+        ["A[0]+=~/x", "A[0]+="],
+      ]) {
+        const input = word(source, dialect);
+        expect(
+          describeWord(input, { ...bash, dialect, filenameGeneration: false }),
+        ).toMatchObject({
+          resolution: { static: false, reason: "tilde" },
+          knownPrefix,
+          knownSuffix: "/x",
+        });
+        expect(
+          resolveWord(input, {
+            context: "command-argument",
+            filenameGeneration: false,
+          }),
+        ).toEqual({ static: true, text: source });
+      }
+    },
+  );
+
+  it.each(["bash", "posix"] as const)(
+    "withholds a de-escaped heredoc suffix in %s",
+    (dialect) => {
+      // Bash and dash both print the literal line ~/a\q.
+      const file = parseSync("cat <<EOF\n~/a\\q\nEOF\n", {
+        Variant: variants[dialect],
+      });
+      const body = file.Stmts?.[0]?.Redirs?.[0]?.Hdoc;
+      if (!body) throw new Error("missing heredoc body");
+      expect(
+        describeWord(body, {
+          dialect,
+          filenameGeneration: false,
+          braceExpansion: false,
+        }),
+      ).toMatchObject({
+        knownSuffix: "",
+        basename: { known: false },
+      });
+    },
+  );
+
+  it("suppresses mksh braces with noglob", () => {
+    // mksh reports both noglob and braceexpand on, and prints one literal field.
+    expect(
+      describeWord(word("{a,b}", "mksh"), {
+        dialect: "mksh",
+        filenameGeneration: false,
+      }),
+    ).toMatchObject({
+      resolution: { static: true, text: "{a,b}" },
+      fields: { min: 1, max: 1 },
+    });
+  });
+
+  it("keeps the default Zsh spelling a# literal", () => {
+    // Zsh 5.9 only treated # as a pattern with EXTENDED_GLOB enabled in the probe.
+    const input = word("a#", "zsh");
+    expect(describeWord(input, zsh)).toMatchObject({
+      resolution: { static: true, text: "a#" },
+      fields: { min: 1, max: 1 },
+    });
+    expect(resolveWord(input)).toEqual({ static: true, text: "a#" });
+  });
+
+  it("skips a known zero-field command word and keeps its original argv indices", () => {
+    // Bash traces printf and prints OK after sh-ast prints the mutated tree.
+    const file = parseSync("placeholder printf '%s\\n' OK");
+    const call = file.Stmts?.[0]?.Cmd;
+    const first =
+      call?.Type === "CallExpr" ? call.Args?.[0]?.Parts?.[0] : undefined;
+    if (first?.Type !== "Lit") throw new Error("missing mutable argument");
+    first.Value = "";
+    expect(printSync(file)).toMatch(/^\s*printf /);
+    const [site] = enumerateCommands(file, { dialect: "bash" }).commands;
+    expect(site.argvFacts?.[0]?.fields).toEqual({ min: 0, max: 0 });
+    expect(resolveArgv0(site)).toMatchObject({
+      effective: { static: true, text: "printf" },
+      chainIndices: [1],
+    });
+    const [legacy] = enumerateCommands(file).commands;
+    expect(resolveArgv0(legacy).effective).toEqual({ static: true, text: "" });
+    expect(resolveArgv0(legacy, { dialect: "bash" })).toMatchObject({
+      effective: { static: true, text: "printf" },
+      chainIndices: [1],
+    });
+  });
+});
+
+it.each(["bash", "mksh"] as const)(
+  "observes indexed assignment tildes across %s word parts",
+  (dialect) => {
+    // With noglob and i=0, both shells print <A[k]=/home/probe/x> and <A[0]=/home/probe/x>.
+    const options = {
+      dialect,
+      context: "command-argument",
+      filenameGeneration: false,
+    } as const;
+    expect(describeWord(word('A["k"]=~/x', dialect), options)).toMatchObject({
+      resolution: { static: false, reason: "tilde" },
+      knownPrefix: "A[k]=",
+    });
+    expect(
+      describeWord(word("A[$i]=~/x", dialect), options).features,
+    ).toContain("tilde");
+  },
+);

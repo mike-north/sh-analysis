@@ -3,6 +3,7 @@ import type { Node, Word } from "sh-ast";
 import { observeBraces } from "./brace-observation.js";
 import { decodeAnsiCString } from "./ansi-c-escapes.js";
 import { decodeDblQuotedLit, decodeUnquotedLit } from "./decode-lit.js";
+import type { DescribeWordOptions } from "./describe-word.js";
 import { nodeArray } from "./node-helpers.js";
 
 /**
@@ -40,7 +41,6 @@ import { nodeArray } from "./node-helpers.js";
  *   children, so `$"hi $x"` reports `'locale'`.
  * - `'unsupported'` — the input cannot support an exact Unicode-text claim:
  *   a literal contains a backslash whose meaning depends on missing context;
- *   supported shells disagree on an ANSI-C escape or a terminal backslash;
  *   an escape crosses caller-constructed word-part boundaries; a brace candidate
  *   has escape handling this analyzer cannot trust; a word contains nil/typed
  *   nil parts or byte-valued strings; or ANSI-C quoting produces NUL, non-ASCII
@@ -130,14 +130,16 @@ export interface ResolveWordOptions {
   /**
    * Shell expansion rules to assume. Bash means normal, non-POSIX mode.
    * Zsh means native defaults, including SH_WORD_SPLIT and GLOB_SUBST off.
-   * POSIX follows dash for behavior outside the standard and skips brace
-   * expansion. An omitted dialect uses the conservative cross-shell rules.
+   * POSIX follows dash and skips brace expansion. Omitting the dialect
+   * preserves the historical resolution rules.
    */
   readonly dialect?: "posix" | "bash" | "mksh" | "zsh";
   /**
    * Whether brace expansion applies in the enclosing syntax. Set to `false`
    * for heredoc delimiters or bodies, independently of filename generation.
-   * Scalar assignment values and POSIX mode already suppress brace expansion.
+   * Applies only with an explicit dialect. Scalar assignment values and POSIX
+   * mode suppress braces automatically. In mksh, disabling filename
+   * generation also suppresses braces.
    */
   readonly braceExpansion?: boolean;
   /**
@@ -174,59 +176,113 @@ type PartResult = PartOk | PartFail;
 /** Immediate quoting context for interpreting syntax-provided Lit text. @internal */
 export type WordQuoting = "unquoted" | "dblquoted" | "unknown";
 
-/** A possible tilde prefix starts at this character of a syntax-provided Lit. @internal */
-export interface TildeStart {
+/** A filename expansion starts at this offset within a syntax-provided Lit. @internal */
+export interface FilenameExpansionStart {
   readonly part: number;
   readonly offset: number;
   readonly assignment: boolean;
+  readonly reason: "tilde" | "expansion";
+}
+
+/** Finds the end of an indexed assignment prefix in Bash and mksh argument records. */
+function indexedAssignmentEnd(
+  parts: readonly Node[],
+): { part: number; offset: number } | undefined {
+  const identifier = parts.at(0);
+  const opening = parts.at(1);
+  if (
+    identifier?.Type !== "Lit" ||
+    typeof identifier.Value !== "string" ||
+    !/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(identifier.Value) ||
+    opening?.Type !== "Lit" ||
+    typeof opening.Value !== "string" ||
+    !opening.Value.startsWith("[")
+  )
+    return undefined;
+
+  // sh-ast separates the identifier and opening bracket. Quotes or expansions
+  // in the subscript can separate that bracket from the closing literal.
+  for (let index = 1; index < parts.length; index++) {
+    const part = parts[index];
+    if (part.Type !== "Lit") continue;
+    if (typeof part.Value !== "string") return undefined;
+    const start = index === 1 ? 1 : 0;
+    const text = part.Value.slice(start);
+    const end = /^[^[\]\\]*\]\+?=/.exec(text)?.[0];
+    if (end) return { part: index, offset: start + end.length };
+    if (/[[\]\\]/.test(text)) return undefined;
+  }
+  return undefined;
 }
 
 /**
- * Observes possible tilde prefixes within the word's literal parts.
- * Ordinary arguments expand only a leading tilde. Bash also treats
- * assignment-shaped arguments as assignments in normal mode. Zsh's
- * assignment-value rules allow escaped colons and quoted or escaped slashes.
- *
+ * Finds selected-shell filename expansion within syntax-provided literals.
+ * Zsh can recognize assignment delimiters after quote removal and substitution.
+ * The dialect-free call keeps the original tilde-only observation rules.
  * @internal
  */
-export function wordTildes(
+export function wordFilenameExpansions(
   parts: readonly Node[],
   options?: ResolveWordOptions,
-): readonly TildeStart[] {
+): readonly FilenameExpansionStart[] {
   const first = parts.at(0);
-  const starts: TildeStart[] = [];
-  if (
-    first?.Type === "Lit" &&
-    typeof first.Value === "string" &&
-    first.Value.startsWith("~")
-  ) {
-    starts.push({ part: 0, offset: 0, assignment: false });
+  const { context, dialect } = options ?? {};
+  const starts: FilenameExpansionStart[] = [];
+  if (first?.Type === "Lit" && typeof first.Value === "string") {
+    const raw = first.Value;
+    if (raw.startsWith("~"))
+      starts.push({ part: 0, offset: 0, assignment: false, reason: "tilde" });
+    if (
+      dialect === "zsh" &&
+      raw.startsWith("=") &&
+      (raw.length > 1 || parts.length > 1)
+    ) {
+      starts.push({
+        part: 0,
+        offset: 0,
+        assignment: false,
+        reason: "expansion",
+      });
+    }
   }
 
-  const { context, dialect } = options ?? {};
-  const assignmentPrefix =
+  const acceptsAssignmentPrefix =
     context !== "assignment-value" &&
-    (context === "declaration-argument" ||
-      dialect === undefined ||
+    (dialect === undefined ||
       dialect === "bash" ||
-      dialect === "mksh")
-      ? scalarAssignmentPrefix(first)
+      dialect === "mksh" ||
+      context === "declaration-argument");
+  const scalar = acceptsAssignmentPrefix
+    ? scalarAssignmentPrefix(first)
+    : undefined;
+  const indexed =
+    acceptsAssignmentPrefix &&
+    scalar === undefined &&
+    (dialect === "bash" || dialect === "mksh")
+      ? indexedAssignmentEnd(parts)
       : undefined;
+  const prefix =
+    scalar === undefined ? indexed : { part: 0, offset: scalar.length };
   if (
-    (context === "command-argument" || context === "declaration-argument") &&
-    assignmentPrefix === undefined
+    (context === "command-argument" ||
+      (dialect !== undefined && context === "declaration-argument")) &&
+    prefix === undefined
   )
     return starts;
 
   const zshAssignment =
     context !== "command-argument" &&
     (dialect === undefined || dialect === "zsh");
-  let i = assignmentPrefix?.length ?? 0;
+  let i = prefix?.offset ?? 0;
   let followsDelimiter = i > 0;
-  let pending: TildeStart | undefined;
+  let pending: FilenameExpansionStart | undefined;
   for (const [index, part] of parts.entries()) {
+    if (prefix && index < prefix.part) continue;
     if (part.Type !== "Lit") {
-      followsDelimiter = zshAssignment && endsWithQuotedColon(part);
+      followsDelimiter =
+        dialect === "zsh" &&
+        zshAssignment &&
+        followsZshAssignmentDelimiter(part, followsDelimiter);
       pending = undefined;
       continue;
     }
@@ -246,10 +302,28 @@ export function wordTildes(
         pending = undefined;
       }
       if (followsDelimiter && ch === "~") {
-        const start = { part: index, offset: i, assignment: true };
+        const start = {
+          part: index,
+          offset: i,
+          assignment: true,
+          reason: "tilde",
+        } as const;
         if (zshAssignment) starts.push(start);
         else pending = start;
       }
+      if (
+        followsDelimiter &&
+        ch === "=" &&
+        zshAssignment &&
+        dialect === "zsh" &&
+        (i + 1 < raw.length || index + 1 < parts.length)
+      )
+        starts.push({
+          part: index,
+          offset: i,
+          assignment: true,
+          reason: "expansion",
+        });
       followsDelimiter = ch === ":";
       i += 1;
     }
@@ -259,35 +333,43 @@ export function wordTildes(
   return starts;
 }
 
-/** Zsh can use a colon protected inside a literal quote as an assignment delimiter. */
-function endsWithQuotedColon(part: Node): boolean {
-  if ((part.Type !== "SglQuoted" && part.Type !== "DblQuoted") || part.Dollar)
-    return false;
-  const literal = resolvePart(part, "unquoted", false, "zsh");
-  return literal.ok && literal.text.endsWith(":");
+/** Zsh tests assignment delimiters after quote removal and scalar substitution. */
+function followsZshAssignmentDelimiter(part: Node, before: boolean): boolean {
+  if (part.Type === "SglQuoted" || part.Type === "DblQuoted") {
+    const literal = resolvePart(part, "unquoted", false, "zsh");
+    return (
+      !literal.ok ||
+      literal.text.endsWith(":") ||
+      (before && literal.text === "")
+    );
+  }
+  return (
+    part.Type === "ParamExp" ||
+    part.Type === "CmdSubst" ||
+    part.Type === "ArithmExp"
+  );
 }
 
 /** Whether this word occupies a position where literal brace lists can expand. @internal */
 export function canExpandBraces(options?: ResolveWordOptions): boolean {
+  if (options?.dialect === undefined) return true;
   return (
-    options?.braceExpansion !== false &&
-    options?.context !== "assignment-value" &&
-    options?.dialect !== "posix"
+    options.braceExpansion !== false &&
+    options.context !== "assignment-value" &&
+    options.dialect !== "posix" &&
+    (options.dialect !== "mksh" || options.filenameGeneration !== false)
   );
 }
 
-/** Zsh filename expansion can substitute an executable path for a leading unquoted equals sign. @internal */
-export function hasZshEqualsExpansion(
+/** Dash declaration assignments suppress field splitting and filename generation. @internal */
+export function isDashDeclarationAssignment(
   parts: readonly Node[],
   options?: ResolveWordOptions,
 ): boolean {
-  if (options?.dialect !== undefined && options.dialect !== "zsh") return false;
-  const first = parts.at(0);
   return (
-    first?.Type === "Lit" &&
-    typeof first.Value === "string" &&
-    first.Value.startsWith("=") &&
-    (first.Value.length > 1 || parts.length > 1)
+    options?.dialect === "posix" &&
+    options.context === "declaration-argument" &&
+    scalarAssignmentPrefix(parts.at(0)) !== undefined
   );
 }
 
@@ -307,7 +389,7 @@ function dashDeclarationStart(args: readonly (Word | null)[]): number {
   }
   if (index === 0) return args.length;
   const command = text(index);
-  return command === "export" || command === "readonly"
+  return command === "export" || command === "readonly" || command === "local"
     ? index + 1
     : args.length;
 }
@@ -315,8 +397,8 @@ function dashDeclarationStart(args: readonly (Word | null)[]): number {
 /** Supplies the lexical context of each argument to inventory and argv0 re-observation. @internal */
 export function commandWordOptions(
   args: readonly (Word | null)[],
-  options: ResolveWordOptions,
-): (index: number) => ResolveWordOptions {
+  options: DescribeWordOptions,
+): (index: number) => DescribeWordOptions {
   const start =
     options.dialect === "posix" ? dashDeclarationStart(args) : args.length;
   const declaration = { ...options, context: "declaration-argument" } as const;
@@ -384,16 +466,13 @@ export function resolvePart(
       if (quoting === "dblquoted") {
         return { ok: true, text: decodeDblQuotedLit(raw) };
       }
-      const { text, hasGlob, danglingEscape } = decodeUnquotedLit(raw, dialect);
+      const { text, hasGlob } = decodeUnquotedLit(raw, dialect);
       if (filenameGeneration && hasGlob) {
         return { ok: false, reason: "glob" };
       }
       // A bare Lit can also come from a heredoc or quoted parameter operand,
       // where a backslash can survive unquoting.
-      if (
-        (quoting === "unknown" && raw.includes("\\")) ||
-        (danglingEscape && dialect === undefined)
-      ) {
+      if (quoting === "unknown" && raw.includes("\\")) {
         return { ok: false, reason: "unsupported" };
       }
       return { ok: true, text };
@@ -532,12 +611,11 @@ export function resolveObservedWord(
   if (braces) {
     return { static: false, reason: "brace" };
   }
-  if (wordTildes(parts, options).length > 0) {
-    return { static: false, reason: "tilde" };
-  }
-  if (hasZshEqualsExpansion(parts, options))
-    return { static: false, reason: "expansion" };
-  const filenameGeneration = options?.filenameGeneration !== false;
+  const filename = wordFilenameExpansions(parts, options).at(0);
+  if (filename) return { static: false, reason: filename.reason };
+  const filenameGeneration =
+    options?.filenameGeneration !== false &&
+    !isDashDeclarationAssignment(parts, options);
   if (filenameGeneration && hasUnquotedBracketExpression(parts)) {
     return { static: false, reason: "glob" };
   }

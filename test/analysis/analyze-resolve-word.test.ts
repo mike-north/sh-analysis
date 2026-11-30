@@ -200,12 +200,7 @@ describe("resolveWord — criterion 1: positive (static) resolution table", () =
   ];
 
   it.each(rows)("$label", ({ src, text }) => {
-    expect(
-      resolveWord(argWord(src), {
-        context: "command-argument",
-        dialect: "bash",
-      }),
-    ).toEqual({ static: true, text });
+    expect(resolve(src)).toEqual({ static: true, text });
   });
 });
 
@@ -235,7 +230,7 @@ describe("backslash-newline after escaped backslashes", () => {
   });
 
   it("uses ANSI-C escape rules for dollar-single quotes", () => {
-    expect(resolveWord(argWord(`$'${word}'`), { dialect: "bash" })).toEqual({
+    expect(resolve(`$'${word}'`)).toEqual({
       static: true,
       text: `a${"\\".repeat(2)}\nb`,
     });

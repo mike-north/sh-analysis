@@ -11,7 +11,7 @@ function resolution(escaped: string) {
   if (call?.Type !== "CallExpr" || !call.Args?.[2]) {
     throw new Error("missing control-escape argument");
   }
-  return resolveWord(call.Args[2], { dialect: "bash" });
+  return resolveWord(call.Args[2]);
 }
 
 /** Expected byte values are a finite, hand-written native-outcome contract, not a decoder formula. */

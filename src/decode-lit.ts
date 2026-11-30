@@ -45,8 +45,6 @@ export interface UnquotedLitResult {
   readonly text: string;
   /** An unescaped character with possible glob meaning. */
   readonly hasGlob: boolean;
-  /** An unpaired backslash at the end of this literal. */
-  readonly danglingEscape: boolean;
   /**
    * Every unescaped `[` or `]` in `raw`, concatenated in source order (e.g.
    * `raw`'s unescaped occurrences in `"a[b]c]"` yield `"[]]"`). A caller
@@ -78,7 +76,6 @@ export function decodeUnquotedLit(
   let text = "";
   let hasGlob = false;
   let brackets = "";
-  let danglingEscape = false;
   const zshPatterns = dialect === undefined || dialect === "zsh";
   let i = 0;
   while (i < raw.length) {
@@ -91,14 +88,11 @@ export function decodeUnquotedLit(
       i += 2;
       continue;
     }
-    if (ch === "\\") {
-      danglingEscape = true;
-      if (dialect === "zsh" || dialect === "mksh") break;
-    }
+    if (ch === "\\" && (dialect === "zsh" || dialect === "mksh")) break;
     if (
       GLOB_METACHARACTERS.has(ch) ||
-      (zshPatterns &&
-        (ch === "(" || (ch === "<" && /^<\d*-\d*>/.test(raw.slice(i)))))
+      (zshPatterns && ch === "(") ||
+      (dialect === "zsh" && ch === "<" && /^<\d*-\d*>/.test(raw.slice(i)))
     ) {
       hasGlob = true;
     }
@@ -108,7 +102,7 @@ export function decodeUnquotedLit(
     text += ch;
     i += 1;
   }
-  return { text, hasGlob, brackets, danglingEscape };
+  return { text, hasGlob, brackets };
 }
 
 /** Characters that a backslash can escape inside double quotes. */

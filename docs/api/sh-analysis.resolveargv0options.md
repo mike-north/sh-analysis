@@ -45,7 +45,7 @@ NonNullable&lt;[ResolveWordOptions](./sh-analysis.resolvewordoptions.md)<!-- -->
 
 </td><td>
 
-_(Optional)_ Re-observe represented argument words using these expansion rules. Omission uses the site's existing resolutions.
+_(Optional)_ Override the dialect used to observe arguments. Omission uses the site's dialect when present and its historical resolutions otherwise.
 
 </td></tr>
 <tr><td>

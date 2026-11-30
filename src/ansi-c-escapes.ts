@@ -189,6 +189,13 @@ function decodeDialectAnsiCString(
     }
     // `i + 1 < raw.length` was just confirmed above, so this index is safe.
     const next = raw[i + 1];
+    // A terminal Zsh control or meta introducer contributes no byte.
+    if (
+      dialect === "zsh" &&
+      (next === "C" || next === "M") &&
+      i + 2 === raw.length
+    )
+      break;
     switch (next) {
       case "a":
         text += "\x07";
@@ -348,10 +355,9 @@ function decodeDialectAnsiCString(
 }
 
 /**
- * Uses the selected shell's escape rules. In the cross-shell mode, exact text
- * requires agreement between the shells that represent this syntax as ANSI-C
- * quoting. Dash syntax normally arrives as an ordinary quoted part after a
- * literal dollar sign.
+ * Uses the selected shell's escape rules. The legacy dialect-free resolver
+ * applies Bash's escape table. Dash normally represents this spelling as an
+ * ordinary single-quoted part after a literal dollar sign.
  *
  * @internal
  */
@@ -364,20 +370,5 @@ export function decodeAnsiCString(
       ? { ok: false, reason: "unsupported" }
       : { ok: true, text: "$" + raw };
   }
-  if (dialect !== undefined) return decodeDialectAnsiCString(raw, dialect);
-  const bash = decodeDialectAnsiCString(raw, "bash");
-  if (!raw.includes("\\") && !raw.includes("\0")) return bash;
-  const mksh = decodeDialectAnsiCString(raw, "mksh");
-  if (!mksh.ok && mksh.truncatesWord) {
-    return {
-      ok: false,
-      reason: bash.ok ? "unsupported" : bash.reason,
-      truncatesWord: true,
-    };
-  }
-  if (!bash.ok) return bash;
-  const zsh = decodeDialectAnsiCString(raw, "zsh");
-  return mksh.ok && zsh.ok && bash.text === mksh.text && bash.text === zsh.text
-    ? bash
-    : { ok: false, reason: "unsupported" };
+  return decodeDialectAnsiCString(raw, dialect ?? "bash");
 }

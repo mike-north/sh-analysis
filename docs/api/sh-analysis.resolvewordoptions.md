@@ -45,7 +45,7 @@ boolean
 
 </td><td>
 
-_(Optional)_ Whether brace expansion applies in the enclosing syntax. Set to `false` for heredoc delimiters or bodies, independently of filename generation. Scalar assignment values and POSIX mode already suppress brace expansion.
+_(Optional)_ Whether brace expansion applies in the enclosing syntax. Set to `false` for heredoc delimiters or bodies, independently of filename generation. Applies only with an explicit dialect. Scalar assignment values and POSIX mode suppress braces automatically. In mksh, disabling filename generation also suppresses braces.
 
 </td></tr>
 <tr><td>
@@ -83,7 +83,7 @@ These positions also establish the escape rules for top-level `Lit` parts. With 
 
 </td><td>
 
-_(Optional)_ Shell expansion rules to assume. Bash means normal, non-POSIX mode. Zsh means native defaults, including SH\_WORD\_SPLIT and GLOB\_SUBST off. POSIX follows dash for behavior outside the standard and skips brace expansion. An omitted dialect uses the conservative cross-shell rules.
+_(Optional)_ Shell expansion rules to assume. Bash means normal, non-POSIX mode. Zsh means native defaults, including SH\_WORD\_SPLIT and GLOB\_SUBST off. POSIX follows dash and skips brace expansion. Omitting the dialect preserves the historical resolution rules.
 
 </td></tr>
 <tr><td>

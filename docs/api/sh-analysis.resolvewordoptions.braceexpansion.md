@@ -4,7 +4,7 @@
 
 ## ResolveWordOptions.braceExpansion property
 
-Whether brace expansion applies in the enclosing syntax. Set to `false` for heredoc delimiters or bodies, independently of filename generation. Scalar assignment values and POSIX mode already suppress brace expansion.
+Whether brace expansion applies in the enclosing syntax. Set to `false` for heredoc delimiters or bodies, independently of filename generation. Applies only with an explicit dialect. Scalar assignment values and POSIX mode suppress braces automatically. In mksh, disabling filename generation also suppresses braces.
 
 **Signature:**
 

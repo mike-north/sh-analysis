@@ -6,7 +6,7 @@
 
 Indices into the input [CommandSite.argv](./sh-analysis.commandsite.argv.md)<!-- -->, one for each corresponding [Argv0Resolution.chain](./sh-analysis.argv0resolution.chain.md) entry. The arrays always have the same nonzero length. Ordinary entries identify their original word; synthesized failures identify the triggering flag or ambiguous assignment operand instead. Repeated word text does not collapse distinct argument positions.
 
-For a resolved effective command, its arguments are `site.argv.slice(chainIndices.at(-1)! + 1)`<!-- -->. Sites from [enumerateCommands()](./sh-analysis.enumeratecommands.md) align argv directly with `site.node.Args`<!-- -->, retaining null slots as unsupported word resolutions, so the same indices select syntax Words. A synthetic failure does not identify a command or its arguments. When wrapper scanning stops or runs out of operands, the existing result remains the wrapper word and its index; no missing command is invented.
+For a resolved effective command, its original argument words start after the last chain index. A dialect-aware scan skips zero-field words while keeping all indices relative to the original site. Sites from [enumerateCommands()](./sh-analysis.enumeratecommands.md) align argv directly with `site.node.Args`<!-- -->, retaining null slots as unsupported word resolutions, so the same indices select syntax Words. A synthetic failure does not identify a command or its arguments. When wrapper scanning stops or runs out of operands, the existing result remains the wrapper word and its index; no missing command is invented.
 
 **Signature:**
 

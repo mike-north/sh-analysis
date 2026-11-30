@@ -4,10 +4,10 @@
 
 ## EnumerateCommandsOptions.dialect property
 
-Expansion rules used for every argument word. See [ResolveWordOptions.dialect](./sh-analysis.resolvewordoptions.dialect.md)<!-- -->.
+Dialect used for every argument word. Passing it also requests per-word facts.
 
 **Signature:**
 
 ```typescript
-readonly dialect?: NonNullable<ResolveWordOptions["dialect"]>;
+readonly dialect: NonNullable<ResolveWordOptions["dialect"]>;
 ```

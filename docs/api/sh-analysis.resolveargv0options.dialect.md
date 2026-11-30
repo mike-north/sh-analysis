@@ -4,7 +4,7 @@
 
 ## ResolveArgv0Options.dialect property
 
-Re-observe represented argument words using these expansion rules. Omission uses the site's existing resolutions.
+Override the dialect used to observe arguments. Omission uses the site's dialect when present and its historical resolutions otherwise.
 
 **Signature:**
 

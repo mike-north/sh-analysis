@@ -62,7 +62,7 @@ expectError(
   new analysis.ShAnalyzeResourceError("enumerate-commands", copyCause),
 );
 
-const wordOptions: analysis.ResolveWordOptions = {
+const wordOptions: analysis.DescribeWordOptions = {
   context: "command-argument",
   dialect: "zsh",
   braceExpansion: false,
@@ -77,7 +77,15 @@ expectType<string>(facts.knownPrefix);
 expectType<string>(facts.knownSuffix);
 expectType<boolean>(facts.quoted);
 if (facts.basename.known) expectType<string>(facts.basename.text);
-expectType<readonly analysis.WordFacts[]>(inventory.commands[0].argvFacts);
+expectType<readonly analysis.WordFacts[] | undefined>(
+  inventory.commands[0].argvFacts,
+);
+expectType<analysis.DescribeWordOptions["dialect"] | undefined>(
+  inventory.commands[0].dialect,
+);
+expectError(analysis.describeWord({ Type: "Word", Parts: null }));
+expectError(analysis.describeWord({ Type: "Word", Parts: null }, {}));
+expectError(analysis.enumerateCommands(file, {}));
 const commandOptions: analysis.EnumerateCommandsOptions = { dialect: "posix" };
 expectType<CommandInventory>(analysis.enumerateCommands(file, commandOptions));
 expectType<Argv0Resolution>(

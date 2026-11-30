@@ -5,7 +5,7 @@
  */
 export { resolveWord } from "./resolve-word.js";
 export { describeWord } from "./describe-word.js";
-export type { WordFacts } from "./describe-word.js";
+export type { DescribeWordOptions, WordFacts } from "./describe-word.js";
 export type {
   ResolveWordOptions,
   WordResolution,

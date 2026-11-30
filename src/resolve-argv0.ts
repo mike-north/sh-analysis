@@ -4,12 +4,12 @@
  * a command is safe, permitted, installed, or guaranteed to execute successfully.
  */
 import { ShAnalyzeInvalidWrapperSpecError } from "./errors.js";
+import { describeWord } from "./describe-word.js";
 import { deepFreeze } from "./deep-freeze.js";
 import { nodeArray } from "./node-helpers.js";
 import type { CommandSite } from "./enumerate-commands.js";
 import {
   commandWordOptions,
-  resolveWord,
   singleFieldAssignmentPrefix,
 } from "./resolve-word.js";
 import type { ResolveWordOptions, WordResolution } from "./resolve-word.js";
@@ -601,8 +601,8 @@ export const DEFAULT_EMBEDDED_COMMAND_INTERPRETERS: readonly EmbeddedCommandInte
  */
 export interface ResolveArgv0Options {
   /**
-   * Re-observe represented argument words using these expansion rules.
-   * Omission uses the site's existing resolutions.
+   * Override the dialect used to observe arguments. Omission uses the
+   * site's dialect when present and its historical resolutions otherwise.
    */
   readonly dialect?: NonNullable<ResolveWordOptions["dialect"]>;
 
@@ -724,8 +724,9 @@ export interface Argv0Resolution {
    * identify the triggering flag or ambiguous assignment operand instead.
    * Repeated word text does not collapse distinct argument positions.
    *
-   * For a resolved effective command, its arguments are
-   * `site.argv.slice(chainIndices.at(-1)! + 1)`. Sites from
+   * For a resolved effective command, its original argument words start
+   * after the last chain index. A dialect-aware scan skips zero-field words
+   * while keeping all indices relative to the original site. Sites from
    * {@link enumerateCommands} align argv directly with `site.node.Args`, retaining
    * null slots as unsupported word resolutions, so the same indices select syntax
    * Words. A synthetic failure does not identify a command or its arguments.
@@ -955,6 +956,7 @@ function advancePastWrapperOperands(
   startIndex: number,
   spec: WrapperSpec,
   dialect: ResolveArgv0Options["dialect"],
+  originalIndex: (index: number) => number,
 ): AdvanceResult {
   let index = startIndex;
   let positionalSeen = 0;
@@ -969,7 +971,10 @@ function advancePastWrapperOperands(
       : assignmentGrammar !== undefined &&
           (assignmentGrammar === "env" || !optionsEnded) &&
           (word.reason === "tilde" || word.reason === "locale")
-        ? singleFieldAssignmentPrefix(site.node.Args?.[index], dialect)
+        ? singleFieldAssignmentPrefix(
+            site.node.Args?.[originalIndex(index)],
+            dialect,
+          )
         : undefined;
     if (text === undefined) {
       return { kind: "next", index };
@@ -1596,19 +1601,38 @@ export function resolveArgv0(
     }
   }
   const assignmentsSkipped = nodeArray(site.node.Assigns).length;
-  const dialect = options?.dialect;
-  const args = site.node.Args ?? [];
-  const wordOptions = commandWordOptions(args, {
-    context: "command-argument",
-    ...(dialect !== undefined && { dialect }),
-  });
-  const argv =
-    dialect === undefined
-      ? site.argv
-      : site.argv.map((resolution, index) => {
-          const word = args.at(index);
-          return word ? resolveWord(word, wordOptions(index)) : resolution;
-        });
+  const dialect = options?.dialect ?? site.dialect;
+  let argv = site.argv;
+  let indices: number[] | undefined;
+  if (dialect !== undefined) {
+    const args = site.node.Args ?? [];
+    const wordOptions = commandWordOptions(args, {
+      context: "command-argument",
+      dialect,
+    });
+    const observed = dialect === site.dialect ? site.argvFacts : undefined;
+    const present = site.argv.flatMap((resolution, index) => {
+      const word = args[index];
+      const facts =
+        observed?.[index] ??
+        (word ? describeWord(word, wordOptions(index)) : undefined);
+      return facts?.fields.max === 0
+        ? []
+        : [{ index, resolution: facts?.resolution ?? resolution }];
+    });
+    if (present.length === 0) {
+      const effective = { static: false, reason: "unsupported" } as const;
+      return {
+        chain: [effective],
+        chainIndices: [0],
+        effective,
+        assignmentsSkipped,
+      };
+    }
+    argv = present.map(({ resolution }) => resolution);
+    indices = present.map(({ index }) => index);
+  }
+  const originalIndex = (index: number): number => indices?.[index] ?? index;
   const chain: Argv0ChainWord[] = [];
   // Provenance is captured at discovery, so repeated text and skipped operands are unambiguous.
   const chainIndices: number[] = [];
@@ -1617,7 +1641,7 @@ export function resolveArgv0(
     // `index < argv.length` just checked above, so this is a real element.
     const word = argv[index];
     chain.push(word);
-    chainIndices.push(index);
+    chainIndices.push(originalIndex(index));
     if (!word.static) {
       break;
     }
@@ -1641,7 +1665,7 @@ export function resolveArgv0(
           : findCommandStringOption(argv, index + 1, interpreter);
       if (optionIndex !== undefined) {
         chain.push({ static: false, reason: "embedded-command" });
-        chainIndices.push(optionIndex);
+        chainIndices.push(originalIndex(optionIndex));
       }
       break;
     }
@@ -1651,20 +1675,19 @@ export function resolveArgv0(
       index + 1,
       spec,
       dialect,
+      originalIndex,
     );
     if (result.kind === "truncated") {
       break;
     }
     if (result.kind === "unresolvable") {
       chain.push({ static: false, reason: result.reason });
-      chainIndices.push(result.index);
+      chainIndices.push(originalIndex(result.index));
       break;
     }
     index = result.index;
   }
-  // `site.argv.length > 0` is checked above, so the loop above always runs
-  // at least one iteration and pushes `argv[0]` before any `break` — chain
-  // always has at least one element.
+  // The scan always starts with at least one surviving word.
   const effective = chain[chain.length - 1];
   return { chain, chainIndices, effective, assignmentsSkipped };
 }

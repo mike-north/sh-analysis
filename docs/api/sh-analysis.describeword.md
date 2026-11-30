@@ -4,14 +4,14 @@
 
 ## describeWord() function
 
-Observes the exact resolution, field bounds and literal edges of a syntax word. Bounds concern successful expansion. Native Zsh assumes scalar parameters unless the syntax signals a list and assumes SH\_WORD\_SPLIT and GLOB\_SUBST off. Brace counts assume brace expansion enabled in supporting shells. With filename generation enabled, a syntactic glob can disappear under nullglob or match arbitrarily many paths. Unbounded cases retain no literal edge guarantees.
+Observes the exact resolution, field bounds and literal edges of a syntax word. Bounds concern successful expansion of a parser-produced tree for the selected dialect, with the word's enclosing context supplied where relevant. The shell is non-interactive and uses its default options: normal Bash, native Zsh (`zsh -f`<!-- -->, with EXTENDED\_GLOB, SH\_WORD\_SPLIT and GLOB\_SUBST off), mksh, or dash. Bash nullglob may be enabled. The caller can indicate suppressed filename or brace expansion. Environment, variable values (including array values) and message catalogs are arbitrary. Other non-default options and caller-built or mutated syntax are outside the guarantee. Unbounded cases retain no literal edge guarantees.
 
 **Signature:**
 
 ```typescript
 export declare function describeWord(
   word: Node,
-  options?: ResolveWordOptions,
+  options: DescribeWordOptions,
 ): WordFacts;
 ```
 
@@ -49,11 +49,11 @@ options
 
 </td><td>
 
-[ResolveWordOptions](./sh-analysis.resolvewordoptions.md)
+[DescribeWordOptions](./sh-analysis.describewordoptions.md)
 
 </td><td>
 
-_(Optional)_ Assumptions about the shell and the position of the word.
+Assumptions about the shell and the position of the word.
 
 </td></tr>
 </tbody></table>
@@ -64,6 +64,6 @@ _(Optional)_ Assumptions about the shell and the position of the word.
 
 ## Exceptions
 
-TypeError for a node other than Word or TypedNil.
+TypeError if the dialect is missing or the node is neither Word nor TypedNil.
 
 `ShAnalyzeResourceError` if the host exhausts its stack while copying a brace observation.

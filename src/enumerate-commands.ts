@@ -14,7 +14,7 @@ import type {
 import { isSyntaxNode, nodeArray } from "./node-helpers.js";
 import { describeWord, missingWordFacts } from "./describe-word.js";
 import type { WordFacts } from "./describe-word.js";
-import { commandWordOptions } from "./resolve-word.js";
+import { commandWordOptions, resolveWord } from "./resolve-word.js";
 import type { ResolveWordOptions, WordResolution } from "./resolve-word.js";
 
 /**
@@ -104,8 +104,10 @@ export interface CommandSite {
    * Args array: a null slot is retained as an unsupported resolution, never skipped.
    */
   readonly argv: readonly WordResolution[];
-  /** Per-word facts aligned with argv and the original Args array. */
-  readonly argvFacts: readonly WordFacts[];
+  /** The dialect used for this site's word observations, when supplied to inventory. */
+  readonly dialect?: NonNullable<ResolveWordOptions["dialect"]>;
+  /** Per-word facts aligned with argv and Args, present when inventory has a dialect. */
+  readonly argvFacts?: readonly WordFacts[];
   /** The path from the tree root to this site, outermost frame first. */
   readonly context: readonly CommandContext[];
 }
@@ -140,13 +142,13 @@ export interface CommandInventory {
 
 /** Options for observing words at all represented command sites. @public */
 export interface EnumerateCommandsOptions {
-  /** Expansion rules used for every argument word. See {@link ResolveWordOptions.dialect}. */
-  readonly dialect?: NonNullable<ResolveWordOptions["dialect"]>;
+  /** Dialect used for every argument word. Passing it also requests per-word facts. */
+  readonly dialect: NonNullable<ResolveWordOptions["dialect"]>;
 }
 
-/** Carries one word context through nested traversal without exposing it in the result. */
+/** Carries the selected dialect through nested traversal. */
 interface InventoryTraversal extends CommandInventory {
-  readonly wordOptions: ResolveWordOptions;
+  readonly dialect: ResolveWordOptions["dialect"];
 }
 
 /**
@@ -530,20 +532,34 @@ function visitCommand(
       // unsupported argument, not permission to shift later words left.
       const args = cmd.Args ?? [];
       if (args.length > 0) {
-        const wordOptions = commandWordOptions(args, inventory.wordOptions);
-        const argvFacts = args.map((word, index) =>
-          word === null
-            ? missingWordFacts()
-            : describeWord(word, wordOptions(index)),
-        );
-        const argv = argvFacts.map(({ resolution }) => resolution);
-        inventory.commands.push({
-          node: cmd,
-          argv0: argv[0],
-          argv,
-          argvFacts,
-          context,
-        });
+        const { dialect } = inventory;
+        if (dialect === undefined) {
+          const argv = args.map((word): WordResolution =>
+            word === null
+              ? { static: false, reason: "unsupported" }
+              : resolveWord(word, { context: "command-argument" }),
+          );
+          inventory.commands.push({ node: cmd, argv0: argv[0], argv, context });
+        } else {
+          const wordOptions = commandWordOptions(args, {
+            context: "command-argument",
+            dialect,
+          });
+          const argvFacts = args.map((word, index) =>
+            word === null
+              ? missingWordFacts()
+              : describeWord(word, wordOptions(index)),
+          );
+          const argv = argvFacts.map(({ resolution }) => resolution);
+          inventory.commands.push({
+            node: cmd,
+            argv0: argv[0],
+            argv,
+            dialect,
+            argvFacts,
+            context,
+          });
+        }
       }
       return;
     }
@@ -723,7 +739,7 @@ export function enumerateCommands(
   const inventory: InventoryTraversal = {
     commands: [],
     uncertainties: [],
-    wordOptions: { context: "command-argument", ...options },
+    dialect: options?.dialect,
   };
   if (root.Type === "File") {
     visitStmtList(nodeArray(root.Stmts), [], inventory, 0);

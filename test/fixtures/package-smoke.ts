@@ -29,6 +29,8 @@ const [site] = enumerateCommands(parseSync('echo "$dir"/foo {a,b}'), {
 }).commands;
 const pathWord = site.node.Args?.[1];
 assert.ok(pathWord);
+assert.ok(site.argvFacts);
+assert.equal(site.dialect, "posix");
 assert.deepEqual(
   site.argvFacts[1],
   describeWord(pathWord, { dialect: "posix" }),

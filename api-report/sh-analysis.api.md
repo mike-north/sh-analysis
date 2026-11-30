@@ -76,8 +76,9 @@ export interface CommandInventory {
 export interface CommandSite {
     readonly argv: readonly WordResolution[];
     readonly argv0: WordResolution;
-    readonly argvFacts: readonly WordFacts[];
+    readonly argvFacts?: readonly WordFacts[];
     readonly context: readonly CommandContext[];
+    readonly dialect?: NonNullable<ResolveWordOptions["dialect"]>;
     readonly node: CallExpr;
 }
 
@@ -95,7 +96,12 @@ export const DEFAULT_EMBEDDED_COMMAND_INTERPRETERS: readonly EmbeddedCommandInte
 export const DEFAULT_TRANSPARENT_WRAPPERS: readonly WrapperSpec[];
 
 // @public
-export function describeWord(word: Node_2, options?: ResolveWordOptions): WordFacts;
+export function describeWord(word: Node_2, options: DescribeWordOptions): WordFacts;
+
+// @public
+export interface DescribeWordOptions extends ResolveWordOptions {
+    readonly dialect: NonNullable<ResolveWordOptions["dialect"]>;
+}
 
 // @public
 export interface EmbeddedCommandInterpreterSpec {
@@ -115,7 +121,7 @@ export function enumerateCommands(root: Node_2, options?: EnumerateCommandsOptio
 
 // @public
 export interface EnumerateCommandsOptions {
-    readonly dialect?: NonNullable<ResolveWordOptions["dialect"]>;
+    readonly dialect: NonNullable<ResolveWordOptions["dialect"]>;
 }
 
 // @public

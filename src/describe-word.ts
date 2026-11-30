@@ -2,6 +2,8 @@
 import {
   AlternateUnset,
   AlternateUnsetOrNull,
+  AssignUnset,
+  AssignUnsetOrNull,
   Comma,
   DefaultUnset,
   DefaultUnsetOrNull,
@@ -14,18 +16,24 @@ import { nodeArray } from "./node-helpers.js";
 import {
   canExpandBraces,
   hasUnquotedBracketExpression,
-  hasZshEqualsExpansion,
+  isDashDeclarationAssignment,
   resolveObservedWord,
   resolvePart,
-  wordTildes,
+  wordFilenameExpansions,
 } from "./resolve-word.js";
 import type {
   ResolveWordOptions,
-  TildeStart,
+  FilenameExpansionStart,
   WordQuoting,
   WordResolution,
   WordResolutionReason,
 } from "./resolve-word.js";
+
+/** A dialect is required for field, edge and basename guarantees. @public */
+export interface DescribeWordOptions extends ResolveWordOptions {
+  /** The shell dialect matching the parsed syntax. */
+  readonly dialect: NonNullable<ResolveWordOptions["dialect"]>;
+}
 
 /** Exact resolution and additional guarantees about the fields produced by a word. @public */
 export interface WordFacts {
@@ -75,7 +83,7 @@ interface Fragment {
 
 /** Shared context for observing parts of one word and embedded value-producing operands. */
 interface Observation {
-  readonly options: ResolveWordOptions;
+  readonly options: DescribeWordOptions;
   readonly features: Set<WordResolutionReason>;
   quoted: boolean;
   /** A pattern may come from substituted data even if the syntax contains no glob. */
@@ -116,6 +124,8 @@ function valueOperand(part: ParamExp): Word | null {
     case AlternateUnsetOrNull:
     case DefaultUnset:
     case DefaultUnsetOrNull:
+    case AssignUnset:
+    case AssignUnsetOrNull:
       return part.Exp.Word;
     default:
       return null;
@@ -141,7 +151,6 @@ function parameter(
   const quoted = quoting === "dblquoted";
   const { dialect, filenameGeneration } = observation.options;
   const zsh = dialect === "zsh";
-  const zshPossible = zsh || dialect === undefined;
   const operand = valueOperand(part);
   const value = operand && summarize(operand, quoting, observation);
   const nested =
@@ -149,25 +158,32 @@ function parameter(
     summarizePart(part.NestedParam, quoting, observation, []);
   const subscript = listSubscript(part);
   const zshRange =
-    zshPossible &&
+    zsh &&
     !quoted &&
     part.Index?.Type === "BinaryArithm" &&
     part.Index.Op === Comma;
   const special = part.Param?.Value;
-  const explicitSplit = zshPossible && part.Split === OptOn;
-  const explicitGlob = zshPossible && part.GlobSubst === OptOn && !quoted;
+  const zshNamedValue =
+    zsh &&
+    !quoted &&
+    part.Index === null &&
+    typeof special === "string" &&
+    /^[a-zA-Z_][a-zA-Z_0-9]*$/.test(special);
+  const explicitSplit = zsh && part.Split === OptOn;
+  const explicitGlob = zsh && part.GlobSubst === OptOn && !quoted;
   if (explicitGlob && filenameGeneration !== false)
     observation.features.add("glob");
   const maySplit = !quoted && !zsh;
   if (maySplit || explicitGlob) observation.generatedGlob = true;
   const mayProduceList =
-    (zshPossible &&
+    (zsh &&
       (part.Flags !== null || explicitSplit || part.RcExpand === OptOn)) ||
     (!part.Length &&
       !part.IsSet &&
       (special === "@" ||
         subscript === "@" ||
         zshRange ||
+        zshNamedValue ||
         (!quoted && zsh && (special === "*" || subscript === "*")) ||
         part.Excl ||
         value?.many === true ||
@@ -176,7 +192,10 @@ function parameter(
 }
 
 /** The first unescaped delimiter ends a tilde prefix inside a literal part. */
-function afterTilde(raw: string, start: TildeStart): string {
+function afterFilenamePrefix(
+  raw: string,
+  start: FilenameExpansionStart,
+): string {
   for (let i = start.offset + 1; i < raw.length; i++) {
     const ch = raw[i];
     if (ch === "\\") {
@@ -191,33 +210,31 @@ function afterTilde(raw: string, start: TildeStart): string {
   return "";
 }
 
-/** Keeps source text on either side of a potential tilde replacement. */
-function tildeLiteral(
+/** Keeps only literal edges whose quoting rules and filename boundaries are known. */
+function filenameLiteral(
   raw: string,
-  tildes: readonly TildeStart[],
+  starts: readonly FilenameExpansionStart[],
+  quoting: WordQuoting,
   observation: Observation,
 ): Fragment {
-  observation.features.add("tilde");
-  const dialect = observation.options.dialect;
+  for (const start of starts) observation.features.add(start.reason);
+  const { dialect } = observation.options;
   const prefix = decodeUnquotedLit(
-    raw.slice(0, tildes[0].offset),
+    raw.slice(0, starts[0].offset),
     dialect,
   ).text;
-  const tail = decodeUnquotedLit(
-    afterTilde(raw, tildes[tildes.length - 1]),
+  const suffix = decodeUnquotedLit(
+    afterFilenamePrefix(raw, starts[starts.length - 1]),
     dialect,
-  );
-  const suffix = tail.danglingEscape && dialect === undefined ? "" : tail.text;
-  if (tail.danglingEscape && dialect === undefined)
-    observation.features.add("unsupported");
-  // Bash and native Zsh preserve an empty HOME as one field. Dash and
-  // mksh can remove a bare tilde, but a literal suffix still anchors it.
+  ).text;
+  const edgesKnown = quoting !== "unknown" || !raw.includes("\\");
+  // Dash and mksh can remove a bare tilde with empty HOME.
   return {
     ...dynamic(
       prefix !== "" || suffix !== "" || dialect === "bash" || dialect === "zsh",
     ),
-    prefix,
-    suffix,
+    prefix: edgesKnown ? prefix : "",
+    suffix: edgesKnown ? suffix : "",
   };
 }
 
@@ -226,15 +243,20 @@ function summarizePart(
   part: Node,
   quoting: WordQuoting,
   observation: Observation,
-  tildes: readonly TildeStart[],
+  filenameStarts: readonly FilenameExpansionStart[],
 ): Fragment {
   const { features, options } = observation;
   switch (part.Type) {
     case "Lit":
       if (typeof part.Value === "string" && part.Value.includes("\\"))
         observation.quoted = true;
-      if (typeof part.Value === "string" && tildes.length > 0) {
-        return tildeLiteral(part.Value, tildes, observation);
+      if (typeof part.Value === "string" && filenameStarts.length > 0) {
+        return filenameLiteral(
+          part.Value,
+          filenameStarts,
+          quoting,
+          observation,
+        );
       }
       break;
     case "SglQuoted":
@@ -247,7 +269,7 @@ function summarizePart(
         features.add("locale");
         // Bash expands translated text in double quotes, so a catalog can
         // supply a list expansion such as $@ even if the source has a scalar.
-        return options.dialect === "bash" || options.dialect === undefined
+        return options.dialect === "bash"
           ? dynamic(false, true)
           : dynamic(inner.required || !inner.many, inner.many);
       }
@@ -308,7 +330,6 @@ function opaqueZshBraceOperand(part: Node, next: Node | undefined): boolean {
     part.Type !== "ParamExp" ||
     next?.Type !== "Lit" ||
     typeof next.Value !== "string" ||
-    !next.Value.startsWith("}") ||
     !part.Rbrace.IsValid ||
     !next.ValuePos.IsValid ||
     next.ValuePos.Offset !== part.Rbrace.Offset + 1
@@ -329,16 +350,14 @@ function summarize(
   observation: Observation,
 ): Fragment {
   const parts = nodeArray(word.Parts);
-  const tildes =
-    quoting === "dblquoted" ? [] : wordTildes(parts, observation.options);
+  const filenameStarts =
+    quoting === "dblquoted"
+      ? []
+      : wordFilenameExpansions(parts, observation.options);
   const { dialect } = observation.options;
   const unquoted = quoting !== "dblquoted";
   const zshBraceOperands =
-    unquoted &&
-    (dialect === undefined || dialect === "zsh") &&
-    canExpandBraces(observation.options);
-  const equalsExpansion =
-    unquoted && hasZshEqualsExpansion(parts, observation.options);
+    unquoted && dialect === "zsh" && canExpandBraces(observation.options);
   let merged = literal("");
   if (word.Parts?.includes(null)) {
     observation.features.add("unsupported");
@@ -350,7 +369,7 @@ function summarize(
     hasUnquotedBracketExpression(parts)
   )
     observation.features.add("glob");
-  let tildeIndex = 0;
+  let filenameIndex = 0;
   for (const [index, part] of parts.entries()) {
     if (
       quoting !== "dblquoted" &&
@@ -364,20 +383,17 @@ function summarize(
       observation.opaqueBraceOperand = true;
       observation.features.add("brace");
     }
-    const start = tildeIndex;
-    while (tildes[tildeIndex]?.part === index) tildeIndex++;
-    const fragment = summarizePart(
-      part,
-      quoting,
-      observation,
-      tildes.slice(start, tildeIndex),
+    const start = filenameIndex;
+    while (filenameStarts[filenameIndex]?.part === index) filenameIndex++;
+    merged = append(
+      merged,
+      summarizePart(
+        part,
+        quoting,
+        observation,
+        filenameStarts.slice(start, filenameIndex),
+      ),
     );
-    if (index === 0 && equalsExpansion) {
-      observation.features.add("expansion");
-      merged = dynamic(true);
-      continue;
-    }
-    merged = append(merged, fragment);
   }
   return merged;
 }
@@ -409,6 +425,7 @@ function literalAlternatives(
       if (part.Value.includes("~")) return undefined;
       if (decodeUnquotedLit(part.Value).text !== "") empty = 0;
     } else if (part?.Type === "SglQuoted" || part?.Type === "DblQuoted") {
+      if (part.Type === "DblQuoted" && part.Dollar) return undefined;
       empty = 0;
     } else {
       return undefined;
@@ -434,11 +451,7 @@ function braceFields(
   const dialect = observation.options.dialect;
   const bashCount = count.total - count.empty;
   if (dialect === "bash") return { min: bashCount, max: bashCount };
-  // The cross-shell bound includes the one literal POSIX field.
-  return {
-    min: dialect === undefined ? Math.min(1, bashCount) : count.total,
-    max: count.total,
-  };
+  return { min: count.total, max: count.total };
 }
 
 /** Observes a missing argument while retaining its slot in command inventory. @internal */
@@ -456,22 +469,28 @@ export function missingWordFacts(): WordFacts {
 
 /**
  * Observes the exact resolution, field bounds and literal edges of a syntax word.
- * Bounds concern successful expansion. Native Zsh assumes scalar parameters
- * unless the syntax signals a list and assumes SH_WORD_SPLIT and GLOB_SUBST off.
- * Brace counts assume brace expansion enabled in supporting shells. With filename
- * generation enabled, a syntactic glob can disappear under nullglob or match
- * arbitrarily many paths. Unbounded cases retain no literal edge guarantees.
+ * Bounds concern successful expansion of a parser-produced tree for the
+ * selected dialect, with the word's enclosing context supplied where relevant.
+ * The shell is non-interactive and uses its default options: normal Bash,
+ * native Zsh (`zsh -f`, with EXTENDED_GLOB, SH_WORD_SPLIT and GLOB_SUBST off),
+ * mksh, or dash. Bash nullglob may be enabled. The caller can indicate
+ * suppressed filename or brace expansion. Environment, variable values
+ * (including array values) and message catalogs are arbitrary.
+ * Other non-default options and caller-built or mutated syntax are outside
+ * the guarantee. Unbounded cases retain no literal edge guarantees.
  *
  * @param word - A Word node from sh-ast.
  * @param options - Assumptions about the shell and the position of the word.
- * @throws TypeError for a node other than Word or TypedNil.
+ * @throws TypeError if the dialect is missing or the node is neither Word nor TypedNil.
  * @throws `ShAnalyzeResourceError` if the host exhausts its stack while copying a brace observation.
  * @public
  */
 export function describeWord(
   word: Node,
-  options: ResolveWordOptions = {},
+  options: DescribeWordOptions,
 ): WordFacts {
+  if (typeof options.dialect !== "string")
+    throw new TypeError("describeWord requires a dialect");
   if (word.Type === "TypedNil") return missingWordFacts();
   if (word.Type !== "Word") {
     throw new TypeError(
@@ -482,8 +501,14 @@ export function describeWord(
     ? "unsupported"
     : observeBraces(word, canExpandBraces(options));
   const resolution = resolveObservedWord(word, options, braces);
-  const observation: Observation = {
+  const declarationAssignment = isDashDeclarationAssignment(
+    nodeArray(word.Parts),
     options,
+  );
+  const observation: Observation = {
+    options: declarationAssignment
+      ? { ...options, filenameGeneration: false }
+      : options,
     features: new Set(),
     quoted: false,
     generatedGlob: false,
@@ -504,11 +529,12 @@ export function describeWord(
     canExpandBraces(options) &&
     ((braces !== false && braces !== "unsupported") ||
       (word.Parts?.some((part) => part?.Type === "BraceExp") ?? false));
-  const glob = options.filenameGeneration !== false && features.has("glob");
+  const glob =
+    observation.options.filenameGeneration !== false && features.has("glob");
   const nullglobFromExpansion =
     options.filenameGeneration !== false &&
     observation.generatedGlob &&
-    (options.dialect === "bash" || options.dialect === undefined);
+    options.dialect === "bash";
   let fields: WordFacts["fields"];
   if (resolution.static) {
     const count = fragment.required ? 1 : 0;
@@ -520,6 +546,7 @@ export function describeWord(
     glob
   )
     fields = { min: 0, max: null };
+  else if (declarationAssignment) fields = { min: 1, max: 1 };
   else if (expanded) fields = braceFields(braceParts, observation);
   else
     fields = {

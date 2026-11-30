@@ -96,8 +96,8 @@ Quotes and escapes are removed for you. When calling `resolveWord(word)` directl
 for a simple-command word. In normal Bash mode and mksh, assignment-shaped
 arguments such as `NAME=~/x` and `NAME=a:~/x` can expand tildes. Pass
 `{ context: "declaration-argument" }` for an operand in a known declaration
-position. Command inventory recognizes dash's `command export` and
-`command readonly` with the POSIX dialect.
+position. Command inventory recognizes dash's `command export`,
+`command readonly` and `command local` with the POSIX dialect.
 
 A bare word is checked for possible filename generation, including Zsh
 pattern groups, glob qualifiers and numeric ranges. Pass
@@ -112,7 +112,8 @@ the parameter expansion.
 
 ### Describe a word's field count and literal edges
 
-`describeWord(word, options?)` returns the same `resolution` as `resolveWord`,
+`describeWord(word, { dialect, ...options })` returns the same `resolution`
+as `resolveWord` with that dialect,
 plus every distinct nonstatic feature, field bounds, a literal prefix and
 suffix when the word can yield at most one field, a guaranteed basename when
 exactly one field has a known final component, and whether the word uses quoting.
@@ -125,21 +126,18 @@ const [site] = enumerateCommands(parseSync('echo "$dir"/foo'), {
   dialect: "bash",
 }).commands;
 
-site.argvFacts[1].fields; // { min: 1, max: 1 }
-site.argvFacts[1].knownSuffix; // "/foo"
-site.argvFacts[1].basename; // { known: true, text: "foo" }
+const path = site.argvFacts?.[1];
+path?.fields; // { min: 1, max: 1 }
+path?.knownSuffix; // "/foo"
+path?.basename; // { known: true, text: "foo" }
 ```
 
-Set `dialect` to `"posix"`, `"bash"`, `"mksh"` or `"zsh"` on
-`resolveWord`, `describeWord` or `enumerateCommands`. The dialect sets expansion
-assumptions for the syntax already parsed by `sh-ast`. Bash uses normal mode.
-POSIX mode follows dash and skips brace expansion. Native Zsh assumes
-`SH_WORD_SPLIT` and `GLOB_SUBST` are off, so an unquoted scalar `$x` has bounds
-of zero to one field. Its unquoted array ranges can produce several fields.
-Omit the dialect for conservative cross-shell results. Shells that disagree
-on the meaning of an ANSI-C escape or dangling backslash yield `unsupported`.
-`resolveArgv0(site, { dialect })` can also re-observe a site's argument words
-under the selected dialect before it follows wrappers.
+Choose `"posix"`, `"bash"`, `"mksh"` or `"zsh"` to match the parser.
+`describeWord` requires a dialect. `enumerateCommands(root, { dialect })`
+includes `argvFacts` and the dialect on each site. `enumerateCommands(root)`
+and dialect-free `resolveWord` preserve their historical results.
+`resolveArgv0(site)` uses the site's dialect when present.
+`resolveArgv0(site, { dialect })` can override it.
 
 A null maximum means an unbounded number of fields. A glob may disappear with
 `nullglob`. Pass `filenameGeneration: false` to describe a word where globbing

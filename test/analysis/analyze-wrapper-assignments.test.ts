@@ -70,7 +70,7 @@ describe("utility assignment operands", () => {
     });
   });
 
-  it.each(["env '=x' rm", "env -- '=x' rm", "env A=1 '=x' rm"])(
+  it.each(["env =x rm", "env -- =x rm", "env A=1 =x rm"])(
     "%s fails closed on a platform-dependent empty name",
     (source) => {
       // GNU env with glibc accepts empty names; FreeBSD setenv rejects them.
@@ -82,7 +82,7 @@ describe("utility assignment operands", () => {
   );
 
   it.each([
-    ["sudo '=x' rm", "=x"],
+    ["sudo =x rm", "=x"],
     ["sudo /tmp/name=value rm", "/tmp/name=value"],
     ["sudo -- A-B=1 rm", "A-B=1"],
     ["sudo -- A=1 rm", "A=1"],
