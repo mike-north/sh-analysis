@@ -59,6 +59,9 @@ field and either exact text or a fixed, nonempty component after the final slash
   normal mode and its defaults for failglob and extglob, and may enable
   nullglob. Native Zsh means `zsh -f` defaults, with EXTENDED_GLOB,
   SH_WORD_SPLIT and GLOB_SUBST off. mksh and dash use their defaults.
+- `command`, `builtin`, `export`, `readonly`, `local` and other declaration
+  utilities refer to the shell's own builtins. Aliases and functions that
+  shadow these builtins are outside the guarantees.
 - The environment, variable values and types, and message catalogs are
   arbitrary within those shell settings. An unquoted Zsh variable can be an
   array. A Bash catalog can translate `$"msg"` to `$@`, including inside a

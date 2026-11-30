@@ -187,6 +187,7 @@ export interface FilenameExpansionStart {
 /** Finds the end of an indexed assignment prefix in Bash and mksh argument records. */
 function indexedAssignmentEnd(
   parts: readonly Node[],
+  dialect: "bash" | "mksh",
 ): { part: number; offset: number } | undefined {
   const identifier = parts.at(0);
   const opening = parts.at(1);
@@ -200,19 +201,40 @@ function indexedAssignmentEnd(
   )
     return undefined;
 
-  // sh-ast separates the identifier and opening bracket. Quotes or expansions
-  // in the subscript can separate that bracket from the closing literal.
+  // The binding separates the identifier and opening bracket. Only the
+  // unquoted Lit parts contribute subscript delimiters.
+  let depth = 1;
+  let mkshQuotedEnd: { part: number; offset: number } | undefined;
   for (let index = 1; index < parts.length; index++) {
     const part = parts[index];
     if (part.Type !== "Lit") continue;
     if (typeof part.Value !== "string") return undefined;
-    const start = index === 1 ? 1 : 0;
-    const text = part.Value.slice(start);
-    const end = /^[^[\]\\]*\]\+?=/.exec(text)?.[0];
-    if (end) return { part: index, offset: start + end.length };
-    if (/[[\]\\]/.test(text)) return undefined;
+    const raw = part.Value;
+    for (let offset = index === 1 ? 1 : 0; offset < raw.length; offset++) {
+      const character = raw[offset];
+      if (character === "\\") {
+        // mksh also accepts a final escaped closing bracket directly before
+        // the assignment operator.
+        if (dialect === "mksh" && depth === 1 && raw[offset + 1] === "]") {
+          const operator = /^\+?=/.exec(raw.slice(offset + 2))?.[0];
+          if (operator)
+            mkshQuotedEnd = {
+              part: index,
+              offset: offset + 2 + operator.length,
+            };
+        }
+        offset++;
+      } else if (character === "[") {
+        depth++;
+      } else if (character === "]" && --depth === 0) {
+        const operator = /^\+?=/.exec(raw.slice(offset + 1))?.[0];
+        return operator
+          ? { part: index, offset: offset + 1 + operator.length }
+          : undefined;
+      }
+    }
   }
-  return undefined;
+  return mkshQuotedEnd;
 }
 
 /**
@@ -228,17 +250,27 @@ export function wordFilenameExpansions(
   const first = parts.at(0);
   const { context, dialect } = options ?? {};
   const starts: FilenameExpansionStart[] = [];
-  if (first?.Type === "Lit" && typeof first.Value === "string") {
-    const raw = first.Value;
+  let leading = 0;
+  if (dialect === "zsh") {
+    while (possiblyEmptyZshQuote(parts.at(leading))) leading++;
+  }
+  const initial = parts.at(leading);
+  if (initial?.Type === "Lit" && typeof initial.Value === "string") {
+    const raw = initial.Value;
     if (raw.startsWith("~"))
-      starts.push({ part: 0, offset: 0, assignment: false, reason: "tilde" });
+      starts.push({
+        part: leading,
+        offset: 0,
+        assignment: false,
+        reason: "tilde",
+      });
     if (
       dialect === "zsh" &&
       raw.startsWith("=") &&
-      (raw.length > 1 || parts.length > 1)
+      (raw.length > 1 || leading + 1 < parts.length)
     ) {
       starts.push({
-        part: 0,
+        part: leading,
         offset: 0,
         assignment: false,
         reason: "expansion",
@@ -251,7 +283,8 @@ export function wordFilenameExpansions(
     (dialect === undefined ||
       dialect === "bash" ||
       dialect === "mksh" ||
-      context === "declaration-argument");
+      context === "declaration-argument" ||
+      (options !== undefined && possibleDashDeclaration in options));
   const scalar = acceptsAssignmentPrefix
     ? scalarAssignmentPrefix(first)
     : undefined;
@@ -259,7 +292,7 @@ export function wordFilenameExpansions(
     acceptsAssignmentPrefix &&
     scalar === undefined &&
     (dialect === "bash" || dialect === "mksh")
-      ? indexedAssignmentEnd(parts)
+      ? indexedAssignmentEnd(parts, dialect)
       : undefined;
   const prefix =
     scalar === undefined ? indexed : { part: 0, offset: scalar.length };
@@ -333,6 +366,13 @@ export function wordFilenameExpansions(
   return starts;
 }
 
+/** Zsh starts filename expansion after removing leading quotes that can be empty. */
+function possiblyEmptyZshQuote(part: Node | undefined): boolean {
+  if (part?.Type !== "SglQuoted" && part?.Type !== "DblQuoted") return false;
+  const literal = resolvePart(part, "unquoted", false, "zsh");
+  return !literal.ok || literal.text === "";
+}
+
 /** Zsh tests assignment delimiters after quote removal and scalar substitution. */
 function followsZshAssignmentDelimiter(part: Node, before: boolean): boolean {
   if (part.Type === "SglQuoted" || part.Type === "DblQuoted") {
@@ -373,8 +413,16 @@ export function isDashDeclarationAssignment(
   );
 }
 
-/** Dash's command builtin preserves assignment expansion for known declaration utilities. */
-function dashDeclarationStart(args: readonly (Word | null)[]): number {
+/** Internal marker for a dash operand whose declaration context depends on expansion. */
+const possibleDashDeclaration = Symbol("possible dash declaration");
+
+/** Dash's command builtin can preserve declaration expansion through a utility word. */
+function dashDeclaration(args: readonly (Word | null)[]):
+  | {
+      firstOperand: number;
+      certain: boolean;
+    }
+  | undefined {
   const options = { context: "command-argument", dialect: "posix" } as const;
   const text = (index: number): string | undefined => {
     const arg = args.at(index);
@@ -382,16 +430,19 @@ function dashDeclarationStart(args: readonly (Word | null)[]): number {
     return result?.static ? result.text : undefined;
   };
   let index = 0;
-  while (text(index) === "command") {
-    index++;
-    while (text(index) === "-p") index++;
-    if (text(index) === "--") index++;
+  let command = text(index);
+  while (command === "command") {
+    command = text(++index);
+    while (command !== undefined && /^-p+$/.test(command))
+      command = text(++index);
+    if (command === "--") command = text(++index);
   }
-  if (index === 0) return args.length;
-  const command = text(index);
-  return command === "export" || command === "readonly" || command === "local"
-    ? index + 1
-    : args.length;
+  if (index === 0 || index >= args.length) return undefined;
+  if (command === undefined) return { firstOperand: index + 1, certain: false };
+  if (command === "export" || command === "readonly" || command === "local") {
+    return { firstOperand: index + 1, certain: true };
+  }
+  return undefined;
 }
 
 /** Supplies the lexical context of each argument to inventory and argv0 re-observation. @internal */
@@ -399,10 +450,13 @@ export function commandWordOptions(
   args: readonly (Word | null)[],
   options: DescribeWordOptions,
 ): (index: number) => DescribeWordOptions {
-  const start =
-    options.dialect === "posix" ? dashDeclarationStart(args) : args.length;
-  const declaration = { ...options, context: "declaration-argument" } as const;
-  return (index) => (index >= start ? declaration : options);
+  const declaration =
+    options.dialect === "posix" ? dashDeclaration(args) : undefined;
+  if (declaration === undefined) return () => options;
+  const operand = declaration.certain
+    ? ({ ...options, context: "declaration-argument" } as const)
+    : { ...options, [possibleDashDeclaration]: true };
+  return (index) => (index >= declaration.firstOperand ? operand : options);
 }
 
 /** Identifies the scalar assignment prefix represented in the leading literal. */

@@ -1,13 +1,5 @@
-/**
- * Keeps dialect-free word and command resolution compatible with published
- * sh-analysis 0.3.0. Seed 0x03c0ffee generates 100 scripts across Bash, Bats,
- * POSIX, Zsh and mksh. Ten fixed review fixtures retain the reviewed shapes.
- * The 110 scripts yield 1,015 words (10,150 comparisons across ten option
- * combinations) and 155 complete argv0 comparisons.
- */
+/** Fixed-seed parser fixtures shared by the parity generator and test. */
 import assert from "node:assert/strict";
-import { inspect, isDeepStrictEqual } from "node:util";
-import { it } from "vitest";
 import {
   LangBash,
   LangBats,
@@ -18,15 +10,15 @@ import {
   walk,
 } from "sh-ast";
 import type { Word } from "sh-ast";
-import * as current from "sh-analysis";
-import * as baseline from "sh-analysis-baseline";
+import type * as analysis from "sh-analysis";
 
-const SEED = 0x03c0ffee;
+export const PARITY_SEED = 0x03c0ffee;
 const sh = String.raw;
 const parameter = "${";
 const terminalBackslash = "\\";
+const continued = "a" + terminalBackslash.repeat(3) + "\nb";
 
-interface ScriptCase {
+export interface ScriptCase {
   readonly variant: number;
   readonly source: string;
   readonly emptyArgument?: number;
@@ -40,12 +32,20 @@ const reviewCases: readonly ScriptCase[] = [
 env -i A=~/x$'\q' /usr/bin/printf '%s\n' OK
 env -i A=$'\q' /usr/bin/printf '%s\n' OK
 env -- =x /usr/bin/printf '%s\n' OK
+env - A=1 /usr/bin/printf '%s\n' OK
+env -- - A=1 /usr/bin/printf '%s\n' OK
+env -i - A=1 /usr/bin/printf '%s\n' OK
+env A=1 - /usr/bin/printf '%s\n' OK
+env - - /usr/bin/printf '%s\n' OK
+env - -u HOME printenv
+echo ${continued} "${continued}"
 printf '%s\n' $'\cA' $'\C-A' $'\x041' $'\q' $'\u00e9' $'é' $'\xFF' $'\c@' $'\U00110000'
 printf '%s\n' {a,$"msg"} $"hi $x" $"$@" "{a,b}" {a,{b,c}} {,} {1..3}
 printf '%s\n' ~/bin/foo "$dir"/foo "$dir"foo $dir/foo "${parameter}HOME}/x/foo" ' 3' 00 tw\o
 printf '%s\n' "$@" "${parameter}arr[@]}" "${parameter}@:2}" "${parameter}x:-$@}" $((123)) <(printf foo)
 printf '%s\n' A[0]=~/x A[0]+=~/x A["k"]=~/x A[$i]=~/x
 A={a,b} PATH=/foo:~/x
+printf '%s\n' A[a[0]]=~/x A[foo\x]=~/x A[foo\]]=~/x "${parameter}x:+'$@'}" "${parameter}x:-'${parameter}arr[@]}'}"
 printf '%s\n' "${parameter}x:-tw\o}" ${parameter}x:-a{b,c}d}/foo ${parameter}x:=x{a,b}}/foo`,
   },
   {
@@ -69,6 +69,9 @@ printf '%s\n' "${parameter}x:-tw\o}" ${parameter}x:-a{b,c}d}/foo ${parameter}x:=
 command -p export ARG=~/x
 command -- export A=*
 command readonly ARG=~/x
+command -pp export A=~/x
+command "$cmd" A=~/x
+set -- "${parameter}x:+'$@'}"
 f() { command local ARG=~/x; }
 env -i A=$'\q' /usr/bin/printf '%s\n' OK
 set -- {a,b} A=* *.sh a[bc a["b"]
@@ -81,7 +84,8 @@ printf '%s\n' abc${terminalBackslash}`,
   {
     variant: LangZsh,
     source: sh`command -- =printf '%s\n' OK
-set -- a<1-3> no<1-3> x(N) test-(one|two) a#
+command -- ""=printf '%s\n' OK
+set -- a<1-3> no<1-3> x(N) test-(one|two) a# ""~ "$empty"~/x $'\Ca'/end $'\Ma'/end $'\C-'/end "${parameter}x:+'$@'}"
 arr=(a b c)
 set -- ${parameter}arr[1,3]} "${parameter}arr[1,3]}" "${parameter}(@)arr}" $arr/foo "$arr"/foo
 A=p":"~/x B=p:""~/x C=p:=printf D=p:$x~/x E=p:$x=printf
@@ -95,6 +99,7 @@ printf '%s\n' abc${terminalBackslash}`,
 set -f
 set -- {a,b} $'abc\u0000'/foo $'\x041' $'\q'
 A={a,b}
+printf '%s\n' A[a[0]]=~/x A[foo\x]=~/x "${parameter}x:-'$@'}"
 printf '%s\n' abc${terminalBackslash}`,
   },
   {
@@ -150,7 +155,7 @@ const invocations = [
 const variants = [LangBash, LangBats, LangPOSIX, LangZsh, LangMirBSDKorn];
 const contexts = [undefined, "command-argument", "assignment-value"] as const;
 const filenameGeneration = [undefined, false, true] as const;
-const options: readonly (baseline.ResolveWordOptions | undefined)[] = [
+const parityOptions: readonly (analysis.ResolveWordOptions | undefined)[] = [
   undefined,
   ...contexts.flatMap((context) =>
     filenameGeneration.map((enabled) => ({
@@ -161,8 +166,8 @@ const options: readonly (baseline.ResolveWordOptions | undefined)[] = [
 ];
 
 /** Xorshift32 gives a reproducible sequence independent of time and runtime entropy. */
-function corpus(): readonly ScriptCase[] {
-  let state = SEED;
+export function parityCorpus(): readonly ScriptCase[] {
+  let state = PARITY_SEED;
   function pick<T>(items: readonly T[]): T {
     state ^= state << 13;
     state ^= state >>> 17;
@@ -181,78 +186,35 @@ function corpus(): readonly ScriptCase[] {
   ];
 }
 
-/** Keep the successful comparison cheap and print complete outputs on failure. */
-function compare(
-  actual: unknown,
-  expected: unknown,
-  caseIndex: number,
-  script: ScriptCase,
-  operation: string,
-): void {
-  if (isDeepStrictEqual(actual, expected)) return;
-  assert.fail(
-    [
-      `seed=0x${SEED.toString(16)} case=${String(caseIndex)} ${operation}`,
-      `script: ${inspect(script)}`,
-      `current: ${inspect(actual, { depth: null })}`,
-      `sh-analysis@0.3.0: ${inspect(expected, { depth: null })}`,
-    ].join("\n"),
-  );
+/** The three exported operations exercised by this compatibility contract. */
+export interface ParityAnalyzer {
+  readonly resolveWord: typeof analysis.resolveWord;
+  readonly enumerateCommands: typeof analysis.enumerateCommands;
+  readonly resolveArgv0: typeof analysis.resolveArgv0;
 }
 
-it("matches published 0.3.0 without a dialect", () => {
-  const scripts = corpus();
-  let wordCount = 0;
-  let commandCount = 0;
-  for (const [caseIndex, script] of scripts.entries()) {
-    const file = parseSync(script.source, { Variant: script.variant });
-    if (script.emptyArgument !== undefined) {
-      const call = file.Stmts?.[0]?.Cmd;
-      assert.ok(call?.Type === "CallExpr");
-      const literal = call.Args?.[script.emptyArgument]?.Parts?.[0];
-      assert.ok(literal?.Type === "Lit");
-      literal.Value = "";
-    }
-
-    const parsedWords: Word[] = [];
-    walk(file, (node) => {
-      if (node?.Type === "Word") parsedWords.push(node);
-      return true;
-    });
-    wordCount += parsedWords.length;
-    for (const [wordIndex, word] of parsedWords.entries()) {
-      for (const [optionIndex, option] of options.entries()) {
-        compare(
-          current.resolveWord(word, option),
-          baseline.resolveWord(word, option),
-          caseIndex,
-          script,
-          `resolveWord word=${String(wordIndex)} options=${String(optionIndex)}`,
-        );
-      }
-    }
-
-    const actual = current.enumerateCommands(file).commands;
-    const expected = baseline.enumerateCommands(file).commands;
-    compare(actual.length, expected.length, caseIndex, script, "command count");
-    commandCount += actual.length;
-    for (const [commandIndex, site] of actual.entries()) {
-      compare(
-        current.resolveArgv0(site),
-        baseline.resolveArgv0(expected[commandIndex]),
-        caseIndex,
-        script,
-        `resolveArgv0 command=${String(commandIndex)}`,
-      );
-    }
+/** Capture the full observations over a single parse shared by all operations. */
+export function observeParity(analyzer: ParityAnalyzer, script: ScriptCase) {
+  const file = parseSync(script.source, { Variant: script.variant });
+  if (script.emptyArgument !== undefined) {
+    const call = file.Stmts?.[0]?.Cmd;
+    assert.ok(call?.Type === "CallExpr");
+    const literal = call.Args?.[script.emptyArgument]?.Parts?.[0];
+    assert.ok(literal?.Type === "Lit");
+    literal.Value = "";
   }
-  assert.deepStrictEqual(
-    {
-      scripts: scripts.length,
-      words: wordCount,
-      wordComparisons: wordCount * options.length,
-      commands: commandCount,
-    },
-    { scripts: 110, words: 1_015, wordComparisons: 10_150, commands: 155 },
-  );
-});
+
+  const words: Word[] = [];
+  walk(file, (node) => {
+    if (node?.Type === "Word") words.push(node);
+    return true;
+  });
+  const inventory = analyzer.enumerateCommands(file);
+  return {
+    words: words.map((word) =>
+      parityOptions.map((options) => analyzer.resolveWord(word, options)),
+    ),
+    inventory,
+    argv0: inventory.commands.map((site) => analyzer.resolveArgv0(site)),
+  };
+}

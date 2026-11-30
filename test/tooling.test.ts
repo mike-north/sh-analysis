@@ -253,6 +253,8 @@ void test("API review check rejects a new public export without rewriting the ap
     assert.equal(readFileSync(reportPath, "utf8"), approved);
   } finally {
     writeFileSync(join(project, "src/index.ts"), entry);
+    const rebuild = run("pnpm", ["build"]);
+    assert.equal(rebuild.status, 0, rebuild.stdout + rebuild.stderr);
   }
 });
 

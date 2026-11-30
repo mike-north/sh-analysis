@@ -83,7 +83,6 @@
     "knip": "6.26.0",
     "prettier": "^3.9.10",
     "semver": "7.8.6",
-    "sh-analysis-baseline": "npm:sh-analysis@0.3.0",
     "syncpack": "15.3.2",
     "tsd": "^0.33.0",
     "typescript": "~5.9.3",

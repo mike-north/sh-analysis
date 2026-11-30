@@ -83,7 +83,7 @@ Description
 
 </td><td>
 
-Observes the exact resolution, field bounds and literal edges of a syntax word. Bounds concern successful expansion of a parser-produced tree for the selected dialect, with the word's enclosing context supplied where relevant. The shell is non-interactive and uses its default options: normal Bash, native Zsh (`zsh -f`<!-- -->, with EXTENDED\_GLOB, SH\_WORD\_SPLIT and GLOB\_SUBST off), mksh, or dash. Bash nullglob may be enabled. The caller can indicate suppressed filename or brace expansion. Environment, variable values (including array values) and message catalogs are arbitrary. Other non-default options and caller-built or mutated syntax are outside the guarantee. Unbounded cases retain no literal edge guarantees.
+Observes the exact resolution, field bounds and literal edges of a syntax word. Bounds concern successful expansion of a parser-produced tree for the selected dialect, with the word's enclosing context supplied where relevant. The shell is non-interactive and uses its default options: normal Bash, native Zsh (`zsh -f`<!-- -->, with EXTENDED\_GLOB, SH\_WORD\_SPLIT and GLOB\_SUBST off), mksh, or dash. Bash nullglob may be enabled. The caller can indicate suppressed filename or brace expansion. Environment, variable values (including array values) and message catalogs are arbitrary. Builtin recognition assumes names such as command, builtin, export, readonly and local refer to the shell's own utilities, with alias and function shadowing outside the model. Other non-default options and caller-built or mutated syntax are outside the guarantee. Unbounded cases retain no literal edge guarantees.
 
 </td></tr>
 <tr><td>

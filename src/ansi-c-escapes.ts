@@ -160,9 +160,10 @@ export type AnsiCDecodeResult =
  * `\nnn` (one to three digits), hex `\xHH` (one or two digits), Unicode
  * `\uHHHH` (one to four digits) and `\UHHHHHHHH` (one to eight digits), and
  * control-character `\cX`. Bash preserves unknown escapes. Zsh and mksh
- * remove the backslash from an unknown escape. Zsh uses `\C-X` for controls,
- * and mksh consumes all the hex digits of `\x`. The mksh decoder records a
- * NUL even after an earlier non-ASCII escape made the exact text uncertain.
+ * remove the backslash from an unknown escape. Zsh supports control and meta
+ * operands with an optional hyphen. mksh consumes all the hex digits of `\x`.
+ * Its decoder records a NUL even after an earlier non-ASCII escape made the
+ * exact text uncertain.
  *
  * @internal
  */
@@ -189,13 +190,26 @@ function decodeDialectAnsiCString(
     }
     // `i + 1 < raw.length` was just confirmed above, so this index is safe.
     const next = raw[i + 1];
-    // A terminal Zsh control or meta introducer contributes no byte.
-    if (
-      dialect === "zsh" &&
-      (next === "C" || next === "M") &&
-      i + 2 === raw.length
-    )
-      break;
+    if (dialect === "zsh" && (next === "C" || next === "M")) {
+      const start = raw[i + 2] === "-" ? i + 3 : i + 2;
+      if (start >= raw.length) break;
+      const operand = raw[start];
+      // Meta sets the high bit. A compound operand needs byte-level escape
+      // interpretation, so only ordinary ASCII and a quoted backslash can
+      // support an exact text result here.
+      const escapedBackslash = operand === "\\" && raw[start + 1] === "\\";
+      if (
+        next === "M" ||
+        operand.charCodeAt(0) > 0x7f ||
+        (operand === "\\" && !escapedBackslash)
+      )
+        return { ok: false, reason: "unsupported" };
+      const byte = operand === "?" ? 0x7f : operand.charCodeAt(0) & 0x1f;
+      if (byte === 0) return nulResult();
+      text += String.fromCharCode(byte);
+      i = start + (escapedBackslash ? 2 : 1);
+      continue;
+    }
     switch (next) {
       case "a":
         text += "\x07";
@@ -299,14 +313,10 @@ function decodeDialectAnsiCString(
         i += 2 + length;
         break;
       }
-      case "C":
       case "c": {
-        const zshControl =
-          dialect === "zsh" && next === "C" && raw[i + 2] === "-";
-        const control = zshControl || (dialect !== "zsh" && next === "c");
-        const operandStart = i + (zshControl ? 3 : 2);
+        const operandStart = i + 2;
         const controlChar = raw.charAt(operandStart);
-        if (!control || controlChar === "") {
+        if (dialect === "zsh" || controlChar === "") {
           if (dialect === "bash") text += ch;
           i += 1;
           break;
@@ -340,10 +350,6 @@ function decodeDialectAnsiCString(
           }
           i += 1 + length;
         } else {
-          // Zsh's meta-character notation can emit non-ASCII bytes.
-          if (dialect === "zsh" && next === "M" && raw[i + 2] === "-") {
-            return { ok: false, reason: "unsupported" };
-          }
           if (dialect === "bash") text += ch;
           i += 1;
         }

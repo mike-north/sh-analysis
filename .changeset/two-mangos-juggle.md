@@ -5,3 +5,5 @@
 Expose `describeWord` and per-argument word facts with field bounds, literal edges, basename, and dialect-aware expansion rules. Word facts require an explicit dialect. Command inventory includes `argvFacts` and the dialect on each site when requested, and wrapper resolution follows that dialect. Dialect-free resolution retains its historical results.
 
 Correct dialect-specific tilde expansion, Zsh array ranges and brace operands, mksh ANSI-C NUL truncation, Bash translation field bounds, and field counts for empty unquoted words. Use `braceExpansion: false` to suppress braces for heredoc delimiters and bodies. Scalar assignment values suppress braces automatically, as does disabling filename generation in mksh.
+
+Account for list expansion in quoted parameter operands, possibly empty Zsh prefixes, and nested or escaped assignment subscripts. Handle Zsh ANSI-C control escapes and report unsupported byte sequences conservatively. Dash declaration operands account for repeated `command -p` flags and dynamic utility names.

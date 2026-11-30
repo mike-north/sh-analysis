@@ -132,6 +132,19 @@ function valueOperand(part: ParamExp): Word | null {
   }
 }
 
+/** Alternate and default values can forward fields from their operands. */
+function forwardsOperandFields(part: ParamExp): boolean {
+  switch (part.Exp?.Op) {
+    case AlternateUnset:
+    case AlternateUnsetOrNull:
+    case DefaultUnset:
+    case DefaultUnsetOrNull:
+      return true;
+    default:
+      return false;
+  }
+}
+
 /** Explicit list subscripts are represented as a Word with a single unquoted Lit. */
 function listSubscript(part: ParamExp): string | undefined {
   const index = part.Index;
@@ -153,6 +166,19 @@ function parameter(
   const zsh = dialect === "zsh";
   const operand = valueOperand(part);
   const value = operand && summarize(operand, quoting, observation);
+  // The binding can represent literal single quote marks in an outer double
+  // quote as an opaque SglQuoted. A dollar in that record may be a list
+  // expansion. Widen without reconstructing its syntax from the literal.
+  const opaqueQuotedValue =
+    quoted &&
+    operand?.Parts?.some(
+      (item) =>
+        item?.Type === "SglQuoted" &&
+        typeof item.Value === "string" &&
+        item.Value.includes("$"),
+    ) === true;
+  const operandMayForwardList =
+    forwardsOperandFields(part) && (value?.many === true || opaqueQuotedValue);
   const nested =
     part.NestedParam &&
     summarizePart(part.NestedParam, quoting, observation, []);
@@ -186,7 +212,7 @@ function parameter(
         zshNamedValue ||
         (!quoted && zsh && (special === "*" || subscript === "*")) ||
         part.Excl ||
-        value?.many === true ||
+        operandMayForwardList ||
         nested?.many === true));
   return dynamic(quoted && !mayProduceList, maySplit || mayProduceList);
 }
@@ -475,9 +501,12 @@ export function missingWordFacts(): WordFacts {
  * native Zsh (`zsh -f`, with EXTENDED_GLOB, SH_WORD_SPLIT and GLOB_SUBST off),
  * mksh, or dash. Bash nullglob may be enabled. The caller can indicate
  * suppressed filename or brace expansion. Environment, variable values
- * (including array values) and message catalogs are arbitrary.
- * Other non-default options and caller-built or mutated syntax are outside
- * the guarantee. Unbounded cases retain no literal edge guarantees.
+ * (including array values) and message catalogs are arbitrary. Builtin
+ * recognition assumes names such as command, builtin, export, readonly and
+ * local refer to the shell's own utilities, with alias and function shadowing
+ * outside the model. Other non-default options and caller-built or mutated
+ * syntax are outside the guarantee. Unbounded cases retain no literal edge
+ * guarantees.
  *
  * @param word - A Word node from sh-ast.
  * @param options - Assumptions about the shell and the position of the word.

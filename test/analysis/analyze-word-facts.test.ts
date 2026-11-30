@@ -981,3 +981,165 @@ it.each(["bash", "mksh"] as const)(
     ).toContain("tilde");
   },
 );
+
+describe("PR #26 round 3 shell regressions", () => {
+  const bashWord = { dialect: "bash", context: "command-argument" } as const;
+  const zshWord = { ...bashWord, dialect: "zsh" } as const;
+
+  it.each(["bash", "posix", "zsh", "mksh"] as const)(
+    "accounts for list expansion in quoted %s parameter operands",
+    (dialect) => {
+      const options = { ...bashWord, dialect };
+      // With set -- a b, selecting these operands produces two fields <'a> <b'>.
+      for (const op of [":+", ":-", "+", "-"]) {
+        const input = word(`"\${x${op}'$@'}"`, dialect);
+        expect(describeWord(input, options).fields).toEqual({
+          min: 0,
+          max: null,
+        });
+        expect(
+          describeWord(word(`"\${x${op}"$@"}"`, dialect), options).fields,
+        ).toEqual({ min: 0, max: null });
+      }
+      // The assignment forms join the assigned list. Error and pattern operands
+      // do not forward list fields when a scalar parameter successfully expands.
+      for (const op of [":=", "=", ":?", "?", "#", "##", "%", "%%"]) {
+        const input = word(`"\${x${op}'$@'}"`, dialect);
+        expect(describeWord(input, options).fields).toEqual({ min: 1, max: 1 });
+      }
+      expect(
+        describeWord(word('"${x:="$@"}"', dialect), options).fields,
+      ).toEqual({ min: 1, max: 1 });
+      if (dialect !== "posix") {
+        // With x=a, replacement joins the list, while an array value spreads in + and -.
+        const replacement = word(`"\${x/a/'$@'}"`, dialect);
+        expect(describeWord(replacement, options).fields).toEqual({
+          min: 1,
+          max: 1,
+        });
+        for (const op of [":+", ":-", "+", "-"]) {
+          expect(
+            describeWord(word(`"\${x${op}'\${arr[@]}'}"`, dialect), options)
+              .fields,
+          ).toEqual({ min: 0, max: null });
+        }
+      }
+    },
+  );
+
+  it("recognizes native Zsh filename expansion after possibly empty quotes", () => {
+    // Zsh -f with empty= and HOME=/home/probe produces the tilde paths, and
+    // command -- ""=printf traces /usr/bin/printf.
+    for (const source of ['""~', `""''~`]) {
+      expect(describeWord(word(source, "zsh"), zshWord)).toMatchObject({
+        resolution: { static: false, reason: "tilde" },
+        basename: { known: false },
+      });
+    }
+    expect(describeWord(word('"$empty"~/x', "zsh"), zshWord)).toMatchObject({
+      resolution: { static: false, reason: "tilde" },
+      knownSuffix: "/x",
+    });
+    expect(
+      describeWord(word('"nonempty"~/x', "zsh"), zshWord).resolution,
+    ).toEqual({ static: true, text: "nonempty~/x" });
+    for (const prefix of ['""', '"$empty"']) {
+      const [site] = enumerateCommands(
+        parseSync(`command -- ${prefix}=printf '%s\\n' OK`, {
+          Variant: LangZsh,
+        }),
+        { dialect: "zsh" },
+      ).commands;
+      expect(site.argv[2]).toEqual({ static: false, reason: "expansion" });
+      expect(resolveArgv0(site).effective).toEqual({
+        static: false,
+        reason: "expansion",
+      });
+    }
+  });
+
+  it.each([
+    [String.raw`$'\Ca'/end`, "\x01/end"],
+    [String.raw`$'\C-a'/end`, "\x01/end"],
+    [String.raw`$'\C?'/end`, "\x7f/end"],
+    [String.raw`$'\C-'/end`, "/end"],
+    [String.raw`$'\M-'/end`, "/end"],
+    [String.raw`$'\C-\\'/end`, "\x1c/end"],
+  ])("decodes the representable Zsh control spelling %s", (source, text) => {
+    // Native Zsh bytes under LC_ALL=C.UTF-8, checked with od -An -tx1.
+    expect(resolveWord(word(source, "zsh"), zshWord)).toEqual({
+      static: true,
+      text,
+    });
+  });
+
+  it.each([
+    String.raw`$'\Ma'/end`,
+    String.raw`$'\M-a'/end`,
+    String.raw`$'\C-é'/end`,
+  ])("withholds Unicode text for Zsh byte output %s", (source) => {
+    // Zsh emits e1 or 83 a9 before /end. These are not valid UTF-8 text.
+    expect(resolveWord(word(source, "zsh"), zshWord)).toEqual({
+      static: false,
+      reason: "unsupported",
+    });
+  });
+
+  it.each([
+    "command -pp export",
+    "command -p -p export",
+    "command -pp -- export",
+    'command "$cmd"',
+    'command -- "$cmd"',
+  ])("recognizes a possible dash declaration after %s", (prefix) => {
+    // With cmd=export and HOME=/home/probe, dash traces A=/home/probe/x.
+    const [site] = enumerateCommands(
+      parseSync(`${prefix} A=~/x`, { Variant: LangPOSIX }),
+      { dialect: "posix" },
+    ).commands;
+    expect(site.argv.at(-1)).toEqual({ static: false, reason: "tilde" });
+  });
+
+  it("uses ordinary dash expansion when command only queries a utility", () => {
+    // Dash prints export for -pv and traces the literal A=~/x.
+    const [site] = enumerateCommands(
+      parseSync("command -pv export A=~/x", { Variant: LangPOSIX }),
+      { dialect: "posix" },
+    ).commands;
+    expect(site.argv.at(-1)).toEqual({ static: true, text: "A=~/x" });
+  });
+
+  it.each(["bash", "mksh"] as const)(
+    "honors brackets and escapes in %s assignment subscripts",
+    (dialect) => {
+      const options = { ...bashWord, dialect, filenameGeneration: false };
+      // Both shells replace ~ with /home/probe under noglob and dequote the subscript.
+      for (const [source, knownPrefix] of [
+        ["A[a[0]]=~/x", "A[a[0]]="],
+        ["A[a[0]]+=~/x", "A[a[0]]+="],
+        [String.raw`A[foo\x]=~/x`, "A[foox]="],
+        [String.raw`A[foo\]]=~/x`, "A[foo]]="],
+        [String.raw`A[a["]"]]=~/x`, "A[a[]]]="],
+      ]) {
+        expect(describeWord(word(source, dialect), options)).toMatchObject({
+          resolution: { static: false, reason: "tilde" },
+          knownPrefix,
+          knownSuffix: "/x",
+        });
+      }
+      // Another adjacent subscript is an ordinary word in both shells.
+      expect(resolveWord(word("A[a[0]][b]=~/x", dialect), options)).toEqual({
+        static: true,
+        text: "A[a[0]][b]=~/x",
+      });
+      // Only mksh accepts the escaped bracket itself as the closing delimiter.
+      expect(
+        resolveWord(word(String.raw`A[foo\]=~/x`, dialect), options),
+      ).toEqual(
+        dialect === "mksh"
+          ? { static: false, reason: "tilde" }
+          : { static: true, text: "A[foo]=~/x" },
+      );
+    },
+  );
+});
