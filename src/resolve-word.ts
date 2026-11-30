@@ -103,14 +103,16 @@ export interface ResolveWordOptions {
    * Which grammar position `word` occupies. All positions allow
    * tilde expansion at the start of the word.
    *
-   * - `'command-argument'` — a simple-command word. In normal Bash mode and mksh,
-   *   assignment-shaped arguments such as `ARG=~/x` and `ARG=a:~/x` can
-   *   expand an unquoted tilde after the assignment operator or a colon
-   *   in the value. Ordinary arguments such as `a:~/x` keep that tilde literal.
+   * - `'command-argument'` — a simple-command word. In normal Bash mode,
+   *   assignment-shaped arguments can expand tilde after the assignment
+   *   operator or a colon. In mksh, any unquoted equals sign is treated as
+   *   a possible tilde boundary. Ordinary arguments such as `a:~/x` keep
+   *   that tilde literal.
    * - `'declaration-argument'` — a command operand in a known declaration
    *   position, such as an assignment after dash's `command export` or Zsh's
-   *   `builtin export`. Dash and mksh protect scalar declaration assignments
-   *   from pathname expansion. mksh also suppresses brace expansion there.
+   *   `builtin export`. Dash protects scalar declaration assignments from
+   *   pathname expansion. mksh observations include ordinary expansion when
+   *   the argument can be a declaration assignment.
    * - `'assignment-value'` — the value side of a shell assignment (e.g.
    *   the `/foo:~/bar` in `PATH=/foo:~/bar`). Bash additionally expands an
    *   unquoted tilde immediately following an unquoted colon in the value.
@@ -233,6 +235,62 @@ export function assignmentArgumentKind(
   return undefined;
 }
 
+/** An equals sign in an unquoted mksh literal is an ambiguous tilde boundary. @internal */
+export function hasMkshAssignmentEquals(parts: readonly Node[]): boolean {
+  return parts.some(
+    (part) =>
+      part.Type === "Lit" &&
+      typeof part.Value === "string" &&
+      part.Value.includes("="),
+  );
+}
+
+/** Quoting can still leave an mksh declaration operand subject to ordinary expansion. @internal */
+export function mkshDeclarationMaySplit(parts: readonly Node[]): boolean {
+  function containsEquals(part: Node): boolean {
+    if (part.Type === "DblQuoted")
+      return nodeArray(part.Parts).some(containsEquals);
+    return (
+      (part.Type === "Lit" || part.Type === "SglQuoted") &&
+      typeof part.Value === "string" &&
+      part.Value.includes("=")
+    );
+  }
+  return (
+    parts.some(containsEquals) &&
+    !parts.every(
+      (part) =>
+        (part.Type === "SglQuoted" || part.Type === "DblQuoted") &&
+        resolvePart(part, "unquoted", false, "mksh").ok,
+    )
+  );
+}
+
+/** Zsh declaration names can be assembled from quoted and unquoted literals. @internal */
+export function zshAssignmentValueStart(
+  parts: readonly Node[],
+): AssignmentValueStart | undefined {
+  let name = "";
+  for (const [index, part] of parts.entries()) {
+    if (part.Type === "Lit" && typeof part.Value === "string") {
+      const raw = part.Value;
+      for (let offset = 0; offset < raw.length; offset++) {
+        if (raw[offset] === "\\") offset++;
+        else if (raw[offset] === "=") {
+          name += decodeUnquotedLit(raw.slice(0, offset), "zsh").text;
+          return /^[\p{L}_][\p{L}\p{N}_]*(?:\[[\s\S]*\])?\+?$/u.test(name)
+            ? { part: index, offset: offset + 1 }
+            : undefined;
+        }
+      }
+    }
+    const literal = resolvePart(part, "unquoted", false, "zsh");
+    if (!literal.ok) return undefined;
+    name += literal.text;
+  }
+  return undefined;
+}
+
 /**
  * Finds selected-shell filename expansion within syntax-provided literals.
  * Zsh can recognize assignment delimiters after quote removal and substitution.
@@ -274,14 +332,12 @@ export function wordFilenameExpansions(
     }
   }
 
+  if (dialect === "mksh" && context === "declaration-argument") return starts;
   const declaration =
     dialect !== undefined && context === "declaration-argument";
   const acceptsAssignmentPrefix =
     context !== "assignment-value" &&
-    (dialect === undefined ||
-      dialect === "bash" ||
-      dialect === "mksh" ||
-      declaration);
+    (dialect === undefined || dialect === "bash" || declaration);
   const scalar = acceptsAssignmentPrefix
     ? scalarAssignmentPrefix(first)
     : undefined;
@@ -289,12 +345,15 @@ export function wordFilenameExpansions(
     dialect !== undefined &&
     context !== "assignment-value" &&
     (dialect === "bash" ||
-      dialect === "mksh" ||
       (declaration && assignmentArgumentKind(parts) === "indexed"))
       ? bracketAssignmentStarts(parts)
       : [];
   const prefix =
-    scalar === undefined ? values.at(0) : { part: 0, offset: scalar.length };
+    scalar !== undefined
+      ? { part: 0, offset: scalar.length }
+      : ((dialect === "zsh" && declaration
+          ? zshAssignmentValueStart(parts)
+          : undefined) ?? values.at(0));
   if ((context === "command-argument" || declaration) && prefix === undefined)
     return starts;
 
@@ -395,18 +454,13 @@ function followsZshAssignmentDelimiter(part: Node, before: boolean): boolean {
 }
 
 /** Whether this word occupies a position where literal brace lists can expand. @internal */
-export function canExpandBraces(
-  options?: ResolveWordOptions,
-  parts: readonly Node[] = [],
-): boolean {
+export function canExpandBraces(options?: ResolveWordOptions): boolean {
   if (options?.dialect === undefined) return true;
   return (
     options.braceExpansion !== false &&
     options.context !== "assignment-value" &&
     options.dialect !== "posix" &&
-    (options.dialect !== "mksh" ||
-      (options.filenameGeneration !== false &&
-        !isProtectedDeclarationAssignment(parts, options)))
+    (options.dialect !== "mksh" || options.filenameGeneration !== false)
   );
 }
 
@@ -415,11 +469,10 @@ export function isProtectedDeclarationAssignment(
   parts: readonly Node[],
   options?: ResolveWordOptions,
 ): boolean {
-  if (options?.context !== "declaration-argument") return false;
-  if (options.dialect === "posix")
-    return assignmentArgumentKind(parts) === "scalar";
   return (
-    options.dialect === "mksh" && assignmentArgumentKind(parts) !== undefined
+    options?.context === "declaration-argument" &&
+    options.dialect === "posix" &&
+    assignmentArgumentKind(parts) === "scalar"
   );
 }
 
@@ -571,12 +624,21 @@ export function resolvePart(
 export function hasOpaqueZshParameter(parts: readonly Node[]): boolean {
   let escaped = false;
   let dollar = false;
+  let parameter = false;
   for (const part of parts) {
     if (part.Type !== "Lit" || typeof part.Value !== "string") {
       escaped = false;
       dollar = false;
+      parameter = part.Type === "ParamExp";
       continue;
     }
+    if (
+      parameter &&
+      /^[^\x00-\x7f]/u.test(part.Value) &&
+      /^\p{L}/u.test(part.Value)
+    )
+      return true;
+    parameter = false;
     for (const character of part.Value) {
       if (dollar && character.charCodeAt(0) > 0x7f) return true;
       dollar = !escaped && character === "$";
@@ -646,7 +708,15 @@ export function resolveObservedWord(
   }
   if (options?.dialect === "zsh" && hasOpaqueZshParameter(parts))
     return { static: false, reason: "unsupported" };
-  braces ??= observeBraces(word, canExpandBraces(options, parts));
+  if (options?.dialect === "mksh" && hasMkshAssignmentEquals(parts))
+    return { static: false, reason: "tilde" };
+  if (
+    options?.dialect === "mksh" &&
+    options.context === "declaration-argument" &&
+    mkshDeclarationMaySplit(parts)
+  )
+    return { static: false, reason: "unsupported" };
+  braces ??= observeBraces(word, canExpandBraces(options));
   if (braces === "unsupported") {
     return { static: false, reason: "unsupported" };
   }

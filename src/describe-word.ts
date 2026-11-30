@@ -8,6 +8,7 @@ import {
   DefaultUnset,
   DefaultUnsetOrNull,
   OptOn,
+  walk,
 } from "sh-ast";
 import type { Node, ParamExp, Word } from "sh-ast";
 import { observeBraces } from "./brace-observation.js";
@@ -16,13 +17,16 @@ import { nodeArray } from "./node-helpers.js";
 import {
   assignmentArgumentKind,
   canExpandBraces,
+  hasMkshAssignmentEquals,
   hasOpaqueZshParameter,
   hasUnquotedBracketExpression,
   isProtectedDeclarationAssignment,
+  mkshDeclarationMaySplit,
   resolveObservedWord,
   resolvePart,
   resolveWord,
   wordFilenameExpansions,
+  zshAssignmentValueStart,
 } from "./resolve-word.js";
 import type {
   ResolveWordOptions,
@@ -95,6 +99,10 @@ interface Observation {
   missing: boolean;
   /** The adjacent syntax records disagree with native Zsh's expansion boundary. */
   opaqueBraceOperand: boolean;
+  /** Zsh parameters may remove fields or absorb text from a following literal. */
+  zshParameter: boolean;
+  /** mksh does not provide a reliable literal tail beyond an unquoted equals sign. */
+  mkshEquals: boolean;
   /** mksh's NUL handling can discard text following an ANSI-C quote. */
   truncatesWord: boolean;
 }
@@ -167,6 +175,13 @@ function parameter(
   const quoted = quoting === "dblquoted";
   const { dialect, filenameGeneration } = observation.options;
   const zsh = dialect === "zsh";
+  if (zsh) {
+    observation.zshParameter = true;
+    if (zshParameterContainsBrace(part)) {
+      observation.opaqueBraceOperand = true;
+      observation.features.add("brace");
+    }
+  }
   const operand = valueOperand(part);
   const value = operand && summarize(operand, quoting, observation);
   // The binding can represent literal single quote marks in an outer double
@@ -279,6 +294,26 @@ function summarizePart(
     case "Lit":
       if (typeof part.Value === "string" && part.Value.includes("\\"))
         observation.quoted = true;
+      if (
+        options.dialect === "mksh" &&
+        quoting !== "dblquoted" &&
+        typeof part.Value === "string"
+      ) {
+        const equals = part.Value.indexOf("=");
+        if (
+          equals !== -1 &&
+          (filenameStarts.at(0)?.offset ?? Infinity) > equals
+        ) {
+          const throughEquals = part.Value.slice(0, equals + 1);
+          return {
+            ...dynamic(true),
+            prefix:
+              quoting === "unknown" && throughEquals.includes("\\")
+                ? ""
+                : decodeUnquotedLit(throughEquals, "mksh").text,
+          };
+        }
+      }
       if (typeof part.Value === "string" && filenameStarts.length > 0) {
         return filenameLiteral(
           part.Value,
@@ -349,27 +384,20 @@ function summarizePart(
   return dynamic(part.Type === "SglQuoted", part.Type !== "SglQuoted");
 }
 
-/**
- * The binding can leave the end of Zsh's unquoted brace-list operand in the next
- * literal. When these adjacent records form a brace list under splitBraces, the
- * apparent literal boundary cannot support a suffix or a finite field bound.
- */
-function opaqueZshBraceOperand(part: Node, next: Node | undefined): boolean {
-  if (
-    part.Type !== "ParamExp" ||
-    next?.Type !== "Lit" ||
-    typeof next.Value !== "string" ||
-    !part.Rbrace.IsValid ||
-    !next.ValuePos.IsValid ||
-    next.ValuePos.Offset !== part.Rbrace.Offset + 1
-  )
-    return false;
-  const operand = valueOperand(part);
-  return (
-    operand !== null &&
-    observeBraces({ Type: "Word", Parts: [...(operand.Parts ?? []), next] }) !==
-      false
-  );
+/** Any brace under a Zsh parameter can invalidate the apparent operand boundary. */
+function zshParameterContainsBrace(part: ParamExp): boolean {
+  let found = false;
+  walk(part, (node) => {
+    if (found || node?.Type === "CmdSubst" || node?.Type === "ProcSubst")
+      return false;
+    found =
+      node?.Type === "BraceExp" ||
+      ((node?.Type === "Lit" || node?.Type === "SglQuoted") &&
+        typeof node.Value === "string" &&
+        /[{}]/.test(node.Value));
+    return !found;
+  });
+  return found;
 }
 
 /** Accumulates field properties and features across adjacent syntax parts. */
@@ -384,9 +412,6 @@ function summarize(
       ? []
       : wordFilenameExpansions(parts, observation.options);
   const { dialect } = observation.options;
-  const unquoted = quoting !== "dblquoted";
-  const zshBraceOperands =
-    unquoted && dialect === "zsh" && canExpandBraces(observation.options);
   let merged = literal("");
   if (word.Parts?.includes(null)) {
     observation.features.add("unsupported");
@@ -395,6 +420,14 @@ function summarize(
   if (dialect === "zsh" && hasOpaqueZshParameter(parts)) {
     observation.features.add("unsupported");
     observation.missing = true;
+  }
+  if (
+    dialect === "mksh" &&
+    quoting !== "dblquoted" &&
+    hasMkshAssignmentEquals(parts)
+  ) {
+    observation.mkshEquals = true;
+    observation.features.add("tilde");
   }
   if (
     quoting !== "dblquoted" &&
@@ -412,10 +445,6 @@ function summarize(
       decodeUnquotedLit(part.Value, dialect).hasGlob
     )
       observation.features.add("glob");
-    if (zshBraceOperands && opaqueZshBraceOperand(part, parts.at(index + 1))) {
-      observation.opaqueBraceOperand = true;
-      observation.features.add("brace");
-    }
     const start = filenameIndex;
     while (filenameStarts[filenameIndex]?.part === index) filenameIndex++;
     merged = append(
@@ -534,7 +563,7 @@ export function describeWord(
     );
   }
   const parts = nodeArray(word.Parts);
-  const braceExpansion = canExpandBraces(options, parts);
+  const braceExpansion = canExpandBraces(options);
   const braces = word.Parts?.includes(null)
     ? "unsupported"
     : observeBraces(word, braceExpansion);
@@ -552,6 +581,8 @@ export function describeWord(
     generatedGlob: false,
     missing: false,
     opaqueBraceOperand: false,
+    zshParameter: false,
+    mkshEquals: false,
     truncatesWord: false,
   };
   const fragment = summarize(
@@ -580,6 +611,9 @@ export function describeWord(
   } else if (
     observation.missing ||
     observation.opaqueBraceOperand ||
+    (options.dialect === "mksh" &&
+      options.context === "declaration-argument" &&
+      mkshDeclarationMaySplit(parts)) ||
     braces === "unsupported" ||
     glob
   )
@@ -592,6 +626,8 @@ export function describeWord(
       max: fragment.many ? null : 1,
     };
 
+  if (observation.zshParameter) fields = { min: 0, max: fields.max };
+
   const edges = fields.max === 1 && braces !== "unsupported" && !expanded;
   const knownPrefix = resolution.static
     ? resolution.text
@@ -600,7 +636,10 @@ export function describeWord(
       : "";
   const knownSuffix = resolution.static
     ? resolution.text
-    : edges && !observation.truncatesWord
+    : edges &&
+        !observation.truncatesWord &&
+        !observation.zshParameter &&
+        !observation.mkshEquals
       ? fragment.suffix
       : "";
   const slash = knownSuffix.lastIndexOf("/");
@@ -641,11 +680,21 @@ const declarationUtilities: Record<
   ]),
 };
 
-/** Locate the utility and track whether a precommand preserves declaration expansion. */
+/** Native Zsh modifiers can compose before the utility word. */
+const zshPrecommands: ReadonlySet<string> = new Set([
+  "noglob",
+  "nocorrect",
+  "-",
+  "exec",
+  "command",
+  "builtin",
+]);
+
+/** Locate possible declaration operands and the first word after a Zsh modifier. */
 function declarationOperands(
   args: readonly (Word | null)[],
   options: DescribeWordOptions,
-): { first: number; certain: boolean } | undefined {
+): { first: number; certain: boolean; modifiedFrom: number } {
   const { dialect } = options;
   const text = (index: number): string | undefined => {
     const word = args.at(index);
@@ -653,28 +702,37 @@ function declarationOperands(
     return resolved?.static ? resolved.text : undefined;
   };
   let index = 0;
-  let preservesDeclaration = true;
+  let modifiedFrom = Infinity;
+  const ordinary = () => ({ first: Infinity, certain: false, modifiedFrom });
   let utility = text(index);
-  while (utility === "command" || utility === "builtin") {
+  while (
+    utility !== undefined &&
+    (utility === "command" ||
+      utility === "builtin" ||
+      (dialect === "zsh" && zshPrecommands.has(utility)))
+  ) {
     const command = utility === "command";
-    // Native Zsh's command selects external utilities. Dash has no builtin wrapper.
-    if (command ? dialect === "zsh" : dialect === "posix") return undefined;
+    const exec = utility === "exec";
+    if (utility === "builtin" && dialect === "posix") return ordinary();
+    if (dialect === "zsh") modifiedFrom = Math.min(modifiedFrom, index + 1);
     utility = text(++index);
-    const firstOption = index;
     while (command && utility !== undefined && /^-p+$/.test(utility))
       utility = text(++index);
-    if (utility === "--" && dialect !== "zsh") utility = text(++index);
-    // mksh preserves declaration expansion only through unadorned command.
-    if (dialect === "mksh" && (!command || index !== firstOption))
-      preservesDeclaration = false;
+    while (exec && (utility === "-a" || utility === "-c" || utility === "-l")) {
+      index += utility === "-a" ? 2 : 1;
+      utility = text(index);
+    }
+    if (utility === "--") utility = text(++index);
     // Remaining flags cannot name a declaration utility.
-    if (utility?.startsWith("-")) return undefined;
+    if (utility?.startsWith("-") && !(dialect === "zsh" && utility === "-"))
+      return ordinary();
   }
-  if (index >= args.length - 1) return undefined;
-  if (utility === undefined) return { first: index + 1, certain: false };
-  return preservesDeclaration && declarationUtilities[dialect].has(utility)
-    ? { first: index + 1, certain: true }
-    : undefined;
+  if (index >= args.length - 1) return ordinary();
+  if (utility === undefined)
+    return { first: index + 1, certain: false, modifiedFrom };
+  return declarationUtilities[dialect].has(utility)
+    ? { first: index + 1, certain: modifiedFrom === Infinity, modifiedFrom }
+    : ordinary();
 }
 
 /** Keeps only the literal prefix or suffix shared by both expansion outcomes. */
@@ -750,20 +808,35 @@ export function commandWordFacts(
 ): (index: number) => WordFacts {
   const operands = declarationOperands(args, options);
   const declaration = { ...options, context: "declaration-argument" } as const;
+  const { dialect } = options;
   return (index) => {
     const word = args.at(index);
     if (word == null) return missingWordFacts();
-    if (operands === undefined || index < operands.first)
-      return describeWord(word, options);
-    const assignment = assignmentArgumentKind(nodeArray(word.Parts));
-    if (assignment === undefined) return describeWord(word, options);
-    const declared = describeWord(word, declaration);
-    // Dash does not recognize append or indexed names as scalar assignments.
-    if (
-      operands.certain &&
-      (options.dialect !== "posix" || assignment === "scalar")
-    )
-      return declared;
-    return combineDeclarationFacts(describeWord(word, options), declared);
+    let facts: WordFacts | undefined;
+    if (index >= operands.first) {
+      const parts = nodeArray(word.Parts);
+      const assignment = assignmentArgumentKind(parts);
+      if (dialect === "mksh" && mkshDeclarationMaySplit(parts)) {
+        facts = describeWord(word, declaration);
+      } else if (
+        assignment !== undefined ||
+        (dialect === "zsh" && zshAssignmentValueStart(parts))
+      ) {
+        const declared = describeWord(word, declaration);
+        // Dash does not recognize append or indexed names as scalar assignments.
+        facts =
+          operands.certain && (dialect !== "posix" || assignment === "scalar")
+            ? declared
+            : combineDeclarationFacts(describeWord(word, options), declared);
+      }
+    }
+    facts ??= describeWord(word, options);
+    if (index < operands.modifiedFrom) return facts;
+    return {
+      ...facts,
+      fields: { min: 0, max: facts.fields.max },
+      knownSuffix: facts.resolution.static ? facts.knownSuffix : "",
+      basename: { known: false },
+    };
   };
 }

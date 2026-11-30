@@ -9,3 +9,5 @@ Correct dialect-specific tilde expansion, Zsh array ranges and brace operands, m
 Account for list expansion in quoted parameter operands, possibly empty Zsh prefixes, and nested or escaped assignment subscripts. Handle Zsh ANSI-C control escapes and report unsupported byte sequences conservatively. Dash declaration operands account for repeated `command -p` flags and dynamic utility names.
 
 Observe declaration operands across dialects and combine declaration and ordinary expansion facts when the utility is unresolved. Widen Bash and mksh bracket-shaped tilde operands and report unsupported Zsh Unicode parameters that the parser represents as literals.
+
+Widen mksh words containing equals and Zsh words containing parameter expansions. Apply declaration observations through Zsh precommands and quote-removed names. Withhold text where a Zsh parameter literal may contain part of a Unicode name.

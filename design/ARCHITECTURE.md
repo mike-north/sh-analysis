@@ -73,35 +73,44 @@ field and either exact text or a fixed, nonempty component after the final slash
   argv0 resolution.
 
 Quoted list forms can produce zero or many fields. Ordinary quoted
-expansions retain one. Bash `IFS` can split even unquoted arithmetic results.
+expansions can retain a field. Bash `IFS` can split even unquoted arithmetic results.
 Globs stay at zero to unbounded fields. `filenameGeneration: false` suppresses
 pathname expansion and also suppresses braces in mksh. For heredoc bodies
 and delimiters pass `braceExpansion: false` alongside it. Scalar assignment
 values and POSIX mode suppress braces automatically in dialect-aware calls.
 
-The binding can place part of a Zsh brace operand in the next literal. A brace
-observation across those adjacent records widens the field bound and withholds
-literal edges. mksh ANSI-C NUL can truncate even text following the quote.
+mksh ANSI-C NUL can truncate text following the quote.
 
 Inventory uses the effective shell utility to observe assignment-shaped
 operands (`NAME=`, `NAME+=`, and `NAME[...]=`). It recognizes `export`,
 `readonly`, `local`, `typeset`, `declare`, and `integer` where available in
 the dialect, including calls reached through `command` and `builtin`. It
-accounts for whether the wrapper preserves declaration expansion. For
-example, dash's `command -p` preserves it, plain mksh `command` preserves
-it, and Zsh `builtin` enables assignment tilde without suppressing ordinary
-brace expansion. An unresolved utility can put its operands in either
-context. Inventory combines the field bounds and expansion features and
+accounts for wrapper forms such as dash's `command -p`. An unresolved utility
+can put its operands in either context. Inventory combines the field bounds and expansion features and
 only keeps exact text or literal edges shared by both outcomes. A standalone
 `describeWord` call uses the supplied word context.
 
-Bash and mksh conservatively allow assignment tilde after an equals sign
-in an unquoted literal whenever a literal opening bracket precedes it. The
-rule covers incomplete brackets and backslash-escaped bracket text. It does
-not depend on matching a shell's subscript scanner. In Zsh, adjacent literal
-parts can represent an unparsed short Unicode parameter. An active dollar
-followed by non-ASCII text in those records yields unsupported resolution,
-unbounded fields, and no basename. See [sh-ast#126](https://github.com/mike-north/sh-ast/issues/126).
+Bash conservatively allows assignment tilde after an equals sign in an
+unquoted literal whenever a literal opening bracket precedes it, including
+incomplete and escaped brackets. mksh deliberately widens every word with
+an equals sign in an unquoted literal. Its text is nonstatic, tilde is
+possible, and no suffix is guaranteed after that boundary. In possible
+declaration context, any operand containing an equals sign has a field
+bound of zero to unbounded unless all its parts are quoted literal text.
+This covers both scalar declaration expansion and ordinary expansion.
+
+Zsh deliberately uses a zero field minimum for any parameter expansion,
+including RC expansion (`${^...}`), even with surrounding literal text. A known
+prefix can stop at the first expansion and there is no guaranteed suffix
+beyond it. Braces anywhere in a parameter operand also make the upper bound
+unbounded. After the Zsh precommand modifiers `noglob`, `nocorrect`, `-`,
+`exec`, `command`, and `builtin`, the field minimum is zero, only edges
+before an expansion are guaranteed, and declaration operands use the two
+expansion contexts above. Zsh declaration names include names assembled
+from quoted literal parts. An active dollar followed by non-ASCII text or a
+represented parameter followed by a literal starting with a non-ASCII letter
+yields unsupported resolution, unbounded fields, and no basename. See
+[sh-ast#126](https://github.com/mike-north/sh-ast/issues/126).
 
 The existing dialect-free `resolveWord`, inventory and argv0 path preserve
 their historical results. Dialect-specific word facts require an explicit
