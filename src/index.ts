@@ -4,6 +4,8 @@
  * printing belong to sh-ast, while callers own diagnostics, execution and policy.
  */
 export { resolveWord } from "./resolve-word.js";
+export { describeWord } from "./describe-word.js";
+export type { DescribeWordOptions, WordFacts } from "./describe-word.js";
 export type {
   ResolveWordOptions,
   WordResolution,
@@ -15,6 +17,7 @@ export type {
   CommandSite,
   CommandInventory,
   CommandUncertainty,
+  EnumerateCommandsOptions,
 } from "./enumerate-commands.js";
 export {
   DEFAULT_EMBEDDED_COMMAND_INTERPRETERS,

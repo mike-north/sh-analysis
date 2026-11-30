@@ -4,7 +4,7 @@
 
 ## CommandSite interface
 
-One place in the tree representing a simple-command invocation — a `CallExpr` node, together with its resolved words and the path used to reach it. Facts only, matching [resolveWord()](./sh-analysis.resolveword.md)<!-- -->'s posture: no safety verdict, no hardcoded command/wrapper list. A dynamic (`static: false`<!-- -->) `argv0` is a normal, expected result — not an error and not itself reported as "unknown"/"unsafe".
+One place in the tree representing a simple-command invocation — a `CallExpr` node, together with its resolved words and the path used to reach it. Facts only, matching [describeWord()](./sh-analysis.describeword.md)<!-- -->'s posture: no safety verdict, no hardcoded command/wrapper list. A dynamic (`static: false`<!-- -->) `argv0` is a normal, expected result — not an error and not itself reported as "unknown"/"unsafe".
 
 **Signature:**
 
@@ -67,6 +67,23 @@ readonly [WordResolution](./sh-analysis.wordresolution.md)<!-- -->\[\]
 </td></tr>
 <tr><td>
 
+[argvFacts?](./sh-analysis.commandsite.argvfacts.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+readonly [WordFacts](./sh-analysis.wordfacts.md)<!-- -->\[\]
+
+</td><td>
+
+_(Optional)_ Per-word facts aligned with argv and Args, present when inventory has a dialect.
+
+</td></tr>
+<tr><td>
+
 [context](./sh-analysis.commandsite.context.md)
 
 </td><td>
@@ -80,6 +97,23 @@ readonly [CommandContext](./sh-analysis.commandcontext.md)<!-- -->\[\]
 </td><td>
 
 The path from the tree root to this site, outermost frame first.
+
+</td></tr>
+<tr><td>
+
+[dialect?](./sh-analysis.commandsite.dialect.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+NonNullable&lt;[ResolveWordOptions](./sh-analysis.resolvewordoptions.md)<!-- -->\["dialect"\]&gt;
+
+</td><td>
+
+_(Optional)_ The dialect used for this site's word observations, when supplied to inventory.
 
 </td></tr>
 <tr><td>

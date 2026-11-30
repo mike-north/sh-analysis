@@ -79,17 +79,26 @@ Description
 </th></tr></thead>
 <tbody><tr><td>
 
-[enumerateCommands(root)](./sh-analysis.enumeratecommands.md)
+[describeWord(word, options)](./sh-analysis.describeword.md)
 
 </td><td>
 
-Observes represented command invocations (`CallExpr`<!-- -->) reachable from `root`<!-- -->, with its resolved words ([resolveWord()](./sh-analysis.resolveword.md)<!-- -->) and the path used to reach it ([CommandContext](./sh-analysis.commandcontext.md)<!-- -->). Descends everywhere a command can occur: statement lists, both sides of `&&`<!-- -->/`||`<!-- -->/pipelines, subshells/blocks, if/case branches \*and\* conditions, loop bodies \*and\* conditions, function bodies, background/negated/coproc statements, and — critically — `CmdSubst`<!-- -->/`ProcSubst` nested inside words, wherever those words occur (arguments, redirection targets, case subjects/patterns, loop word lists, assignment values, test/arithmetic operands, …), not only inside `CallExpr.Args`<!-- -->.
+Observes the exact resolution, field bounds and literal edges of a syntax word. Bounds concern successful expansion of a parser-produced tree for the selected dialect, with the word's enclosing context supplied where relevant. The shell is non-interactive and uses its default options: normal Bash, native Zsh (`zsh -f`<!-- -->, with EXTENDED\_GLOB, SH\_WORD\_SPLIT and GLOB\_SUBST off), mksh, or dash. Bash nullglob may be enabled. The caller can indicate suppressed filename or brace expansion. Environment, variable values (including array values) and message catalogs are arbitrary. Variables have no nameref, array-slice, or other attributes that change how a quoted scalar expands. Builtin recognition assumes names such as command, builtin, export, readonly and local refer to the shell's own utilities, with alias and function shadowing outside the model. Other non-default options and caller-built or mutated syntax are outside the guarantee. Unbounded cases retain no literal edge guarantees. Facts hold for the text delivered by the parser. Input containing a raw carriage return anywhere, including quotes, unquoted words, text mixed with expansions, and heredoc bodies, is outside the model until [sh-ast\#127](https://github.com/mike-north/sh-ast/issues/127) is fixed. The byte-span check still reports unsupported when it detects missing quoted bytes.
+
+</td></tr>
+<tr><td>
+
+[enumerateCommands(root, options)](./sh-analysis.enumeratecommands.md)
+
+</td><td>
+
+Observes represented command invocations (`CallExpr`<!-- -->) reachable from `root`<!-- -->, with its resolved words ([describeWord()](./sh-analysis.describeword.md)<!-- -->) and the path used to reach it ([CommandContext](./sh-analysis.commandcontext.md)<!-- -->). Descends everywhere a command can occur: statement lists, both sides of `&&`<!-- -->/`||`<!-- -->/pipelines, subshells/blocks, if/case branches \*and\* conditions, loop bodies \*and\* conditions, function bodies, background/negated/coproc statements, and — critically — `CmdSubst`<!-- -->/`ProcSubst` nested inside words, wherever those words occur (arguments, redirection targets, case subjects/patterns, loop word lists, assignment values, test/arithmetic operands, …), not only inside `CallExpr.Args`<!-- -->.
 
 An assignment-only `CallExpr` (`FOO=bar`<!-- -->, `args` empty) has no first word to resolve and is not itself a command invocation — no program runs — so it produces no [CommandSite](./sh-analysis.commandsite.md)<!-- -->; any command substitution nested in its assigned value (`FOO=$(sub)`<!-- -->) is still found and reported.
 
 `commands` are sorted by source position (`nodePos(node).Offset`<!-- -->), so nested command substitutions and out-of-structural-order redirection targets still come back in source order regardless of traversal order.
 
-Facts only, matching [resolveWord()](./sh-analysis.resolveword.md)<!-- -->'s posture: no safety verdict, no command/wrapper allowlist or denylist, no dataflow. A statically unknown `argv0` (`static: false`<!-- -->) is a normal, expected result.
+Facts only, matching [describeWord()](./sh-analysis.describeword.md)<!-- -->'s posture: no safety verdict, no command/wrapper allowlist or denylist, no dataflow. A statically unknown `argv0` (`static: false`<!-- -->) is a normal, expected result.
 
 A long \*linear\* chain — `|`<!-- -->/`|&`<!-- -->/`&&`<!-- -->/`||` of any realistic length — is traversed iteratively and never risks a stack overflow or trips the nesting-depth guard below, regardless of how many stages/links it has.
 
@@ -172,7 +181,7 @@ Represented command sites and interpretation limits observed in one syntax subtr
 
 </td><td>
 
-One place in the tree representing a simple-command invocation — a `CallExpr` node, together with its resolved words and the path used to reach it. Facts only, matching [resolveWord()](./sh-analysis.resolveword.md)<!-- -->'s posture: no safety verdict, no hardcoded command/wrapper list. A dynamic (`static: false`<!-- -->) `argv0` is a normal, expected result — not an error and not itself reported as "unknown"/"unsafe".
+One place in the tree representing a simple-command invocation — a `CallExpr` node, together with its resolved words and the path used to reach it. Facts only, matching [describeWord()](./sh-analysis.describeword.md)<!-- -->'s posture: no safety verdict, no hardcoded command/wrapper list. A dynamic (`static: false`<!-- -->) `argv0` is a normal, expected result — not an error and not itself reported as "unknown"/"unsafe".
 
 </td></tr>
 <tr><td>
@@ -182,6 +191,15 @@ One place in the tree representing a simple-command invocation — a `CallExpr` 
 </td><td>
 
 An interpretation boundary whose contents the selected Go syntax model leaves opaque. This does not claim a hidden command exists; it prevents an empty represented subtree from being mistaken for evidence that no further execution is possible.
+
+</td></tr>
+<tr><td>
+
+[DescribeWordOptions](./sh-analysis.describewordoptions.md)
+
+</td><td>
+
+A dialect is required for field, edge and basename guarantees.
 
 </td></tr>
 <tr><td>
@@ -201,6 +219,15 @@ This shape may grow new optional fields in a \*\*minor\*\* release; existing fie
 </td></tr>
 <tr><td>
 
+[EnumerateCommandsOptions](./sh-analysis.enumeratecommandsoptions.md)
+
+</td><td>
+
+Options for observing words at all represented command sites.
+
+</td></tr>
+<tr><td>
+
 [ResolveArgv0Options](./sh-analysis.resolveargv0options.md)
 
 </td><td>
@@ -214,7 +241,16 @@ Options accepted by [resolveArgv0()](./sh-analysis.resolveargv0.md)<!-- -->.
 
 </td><td>
 
-Options controlling expansion detection and escape decoding in [resolveWord()](./sh-analysis.resolveword.md)<!-- -->.
+Options controlling word observations and escape decoding.
+
+</td></tr>
+<tr><td>
+
+[WordFacts](./sh-analysis.wordfacts.md)
+
+</td><td>
+
+Exact resolution and additional guarantees about the fields produced by a word.
 
 </td></tr>
 <tr><td>
@@ -336,7 +372,7 @@ The result of statically resolving a `Word` node's text. Reports facts only — 
 
 Why a [resolveWord()](./sh-analysis.resolveword.md) result is `static: false`<!-- -->: the word's exact value cannot be classified as one reliably known literal word.
 
-- `'expansion'` — the word contains a `ParamExp` (`$x`<!-- -->, `${x}`<!-- -->), a `CmdSubst` (command substitution, either `$(...)` or backtick form), an `ArithmExp` (`$((expr))`<!-- -->), or a `ProcSubst` (`<(cmd)`<!-- -->/`>(cmd)`<!-- -->) part: its value depends on program state (variables, command output, process substitution) that only exists at run time. - `'tilde'` — an unquoted, unescaped `~` can trigger tilde expansion. This includes a word-initial tilde, plus eligible tildes after `:` in assignment values or after `=` or `:` in assignment-shaped command arguments. The result depends on the environment or user database. See [ResolveWordOptions.context](./sh-analysis.resolvewordoptions.context.md) for the applicable positions. - `'glob'` — an `ExtGlob` part or possible filename generation from unquoted literal text. The literal check recognizes unescaped `*`<!-- -->, `?`<!-- -->, and `(` for Zsh pattern groups or qualifiers. It also recognizes a bracket expression when an unquoted `[` has a later unquoted `]` in the same word. The result depends on the filesystem at run time. - `'brace'` — the word contains a `BraceExp` part or the pinned upstream `syntax.SplitBraces` produces one on a private observation copy (Bash Reference Manual §3.5.1, "Brace Expansion"). Parser output is unchanged. This reports potential expansion in supporting dialects; a bare Word has no dialect or shell-option state, so even POSIX-parsed words receive the conservative classification. It does not claim POSIX sh expands braces. - `'locale'` — the word contains an ANSI-C Unicode escape for a non-ASCII scalar, whose output depends on the shell locale, or a `$"..."` string translated using the current locale's catalog (Bash Reference Manual §3.1.2.5, "Locale-Specific Translation"). For a locale-translated string, the analyzer checks its `DblQuoted.Dollar` flag before visiting any children, so `$"hi $x"` reports `'locale'`<!-- -->. - `'unsupported'` — the input cannot support an exact Unicode-text claim: a literal contains a backslash whose meaning depends on missing context; an escape crosses caller-constructed word-part boundaries; a brace candidate has escape handling this analyzer cannot trust; a word contains nil/typed nil parts or byte-valued strings; or ANSI-C quoting produces NUL, non-ASCII byte escapes, or non-scalar Unicode escapes (U+D800..U+DFFF or values above U+10FFFF, such as `$'\\uD800'` and `$'\\UFFFFFFFF'`<!-- -->). This analyzer reports exact text only for escapes whose output can be represented faithfully as a JavaScript string.
+- `'expansion'` — the word contains a `ParamExp` (`$x`<!-- -->, `${x}`<!-- -->), a `CmdSubst` (command substitution, either `$(...)` or backtick form), an `ArithmExp` (`$((expr))`<!-- -->), or a `ProcSubst` (`<(cmd)`<!-- -->/`>(cmd)`<!-- -->) part: its value depends on program state (variables, command output, process substitution) that only exists at run time. Zsh's leading unquoted equals expansion also depends on runtime command lookup. - `'tilde'` — an unquoted, unescaped `~` can trigger tilde expansion. This includes a word-initial tilde, plus eligible tildes after `:` in assignment values or after `=` or `:` in assignment-shaped command arguments. The result depends on the environment or user database. See [ResolveWordOptions.context](./sh-analysis.resolvewordoptions.context.md) for the applicable positions. - `'glob'` — an `ExtGlob` part or possible filename generation from unquoted literal text. The literal check recognizes unescaped `*`<!-- -->, `?`<!-- -->, and Zsh's `(` for pattern groups or qualifiers and `<1-3>` style numeric ranges. It also recognizes a bracket expression when an unquoted `[` has a later unquoted `]` in the same word. The result depends on the filesystem at run time. - `'brace'` — the word contains a `BraceExp` part or the pinned upstream `syntax.SplitBraces` produces one on a private observation copy (Bash Reference Manual §3.5.1, "Brace Expansion"). Parser output is unchanged. This reports potential expansion in supporting dialects; a bare Word has no dialect or shell-option state, so even POSIX-parsed words receive the conservative classification. It does not claim POSIX sh expands braces. - `'locale'` — the word contains an ANSI-C Unicode escape for a non-ASCII scalar, whose output depends on the shell locale, or a `$"..."` string translated using the current locale's catalog (Bash Reference Manual §3.1.2.5, "Locale-Specific Translation"). For a locale-translated string, the analyzer checks its `DblQuoted.Dollar` flag before visiting any children, so `$"hi $x"` reports `'locale'`<!-- -->. - `'unsupported'` — the input cannot support an exact Unicode-text claim: a literal contains a backslash whose meaning depends on missing context; an escape crosses caller-constructed word-part boundaries; a brace candidate has escape handling this analyzer cannot trust; a word contains nil/typed nil parts or byte-valued strings; measured quote spans show missing bytes; measured positions show a continuation immediately after a dollar; or ANSI-C quoting produces NUL, non-ASCII byte escapes, or non-scalar Unicode escapes (U+D800..U+DFFF or values above U+10FFFF, such as `$'\\uD800'` and `$'\\UFFFFFFFF'`<!-- -->). This analyzer reports exact text only for escapes whose output can be represented faithfully as a JavaScript string.
 
 Reason descriptions do not establish universal precedence among features. Whole-word `unsupported` preflight takes precedence even when a caller has already supplied a `BraceExp`<!-- -->: an escape crossing parts can invalidate the apparent quoting boundaries, and an escape-uncertain brace candidate remains uncertain. A known `BraceExp` remains observable alongside independently quoted literals and escapes with known quoting rules. After preflight, an earlier uncertainty can determine the result before visiting that part.
 

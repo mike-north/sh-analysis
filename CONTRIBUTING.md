@@ -41,6 +41,16 @@ All four must pass before you open a pull request.
 - Add a regression test for every bug fix, and negative tests for inputs that must stay
   `static: false`.
 
+### Dialect-free compatibility
+
+`pnpm test` compares the seeded parity corpus against the outputs in
+[`parity-baseline.json`](test/analysis/fixtures/parity-baseline.json). The fixture records the Git
+commit that produced its `resolveWord`, command inventory and `resolveArgv0` outputs.
+`scripts/gen-parity-baseline` builds the merge base with `origin/main` in a temporary worktree
+and captures its outputs. Pass a commit to the script when updating the corpus against the existing
+pin. Advance the pin or change existing expectations only for an intentional dialect-free
+behavior change, and record that change in a changeset.
+
 ## Code style
 
 - TypeScript is strict. Explicit or implicit `any` and unsafe operations fail lint. An ESLint

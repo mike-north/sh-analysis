@@ -42,14 +42,113 @@ is not itself an expansion fact. Caller syntax and positions stay unchanged.
 Escape discrepancies are reported as unsupported rather than repaired with a
 second brace grammar.
 
+## Word facts
+
+`describeWord(word, { dialect, ...options })` returns the corresponding
+`resolveWord` result and distinct features in the order expansion, tilde, glob,
+brace, locale, unsupported. Substitutions contribute a feature to their enclosing
+word. Commands inside them have their own observations. Prefix and suffix refer
+to the sole possible field after quote removal. A basename requires exactly one
+field and either exact text or a fixed, nonempty component after the final slash.
+
+### Assumptions
+
+- The tree comes from the `sh-ast` parser for the selected dialect. The caller
+  supplies the enclosing word context and any known expansion suppression.
+- Facts hold for the text delivered by the parser. Input containing a raw
+  carriage return anywhere is outside the word-facts model until the parser
+  preserves it. This includes quotes, unquoted words, text mixed with
+  expansions, and heredoc bodies. The existing byte-span check still reports
+  `unsupported` when it detects missing quoted bytes. [sh-ast#127](https://github.com/mike-north/sh-ast/issues/127)
+- The shell runs a non-interactive script with default options. Bash uses
+  normal mode and its defaults for failglob and extglob, and may enable
+  nullglob. Native Zsh means `zsh -f` defaults, with EXTENDED_GLOB,
+  SH_WORD_SPLIT and GLOB_SUBST off. mksh and dash use their defaults.
+- `command`, `builtin`, `export`, `readonly`, `local` and other declaration
+  utilities refer to the shell's own builtins. Aliases and functions that
+  shadow these builtins are outside the guarantees.
+- The environment, variable values and types, and message catalogs are
+  arbitrary within those shell settings. An unquoted Zsh variable can be an
+  array. A Bash catalog can translate `$"msg"` to `$@`, including inside a
+  brace list. Variables have no nameref, array-slice, or other attributes
+  that change how a quoted scalar expands. An upper bound of null means unbounded.
+- An explicit dialect reports `unsupported` when syntax positions show a
+  backslash-LF continuation immediately after a dollar. The parser can lose
+  the expansion that follows it. The check covers the word's parameter and
+  arithmetic operands. Commands inside substitutions are checked at their own
+  sites. [sh-ast#129](https://github.com/mike-north/sh-ast/issues/129)
+- Bounds describe successful expansion. Callers can mark filename or brace
+  expansion as suppressed. Other non-default option combinations, including
+  Zsh EXTENDED_GLOB, and caller-built or mutated trees are outside the
+  guarantees. A known zero-field word is still skipped by dialect-aware
+  argv0 resolution.
+
+Quoted list forms can produce zero or many fields. Ordinary quoted
+expansions can retain a field. Bash `IFS` can split even unquoted arithmetic results.
+Globs stay at zero to unbounded fields. `filenameGeneration: false` suppresses
+pathname expansion and also suppresses braces in mksh. For heredoc bodies
+and delimiters pass `braceExpansion: false` alongside it. Scalar assignment
+values and POSIX mode suppress braces automatically in dialect-aware calls.
+
+Bash and Zsh keep finite list counts when the brace pass identifies balanced lists
+without leftover punctuation that can change their boundaries. Unmatched
+braces, unquoted commas outside groups in brace words, and retained groups
+mixed with or nested inside recognized lists yield a zero-to-unbounded field
+count and withhold literal edges. For example, native Zsh expands the inner
+list in `{,{{a,b}` despite the unmatched openings. Quoted punctuation stays literal.
+
+mksh leaves an inner brace list literal when its enclosing group stays
+literal, as in `{{x,y}}`. Analysis uses the retained delimiters in the brace
+operation's output to recognize that case. Nested forms that can expand, such
+as `{a,{b,c}}`, have a zero-to-unbounded field count. A flat list can still
+have a finite bound.
+
+mksh ANSI-C NUL can truncate text following the quote.
+
+Inventory uses the effective shell utility to observe assignment-shaped
+operands (`NAME=`, `NAME+=`, and `NAME[...]=`). It recognizes `export`,
+`readonly`, `local`, `typeset`, `declare`, and `integer` where available in
+the dialect, including calls reached through `command` and `builtin`. It
+accounts for wrapper forms such as dash's `command -p`. An unresolved utility
+can put its operands in either context. Inventory combines the field bounds and expansion features and
+only keeps exact text or literal edges shared by both outcomes. A standalone
+`describeWord` call uses the supplied word context.
+
+Bash conservatively allows assignment tilde after an equals sign in an
+unquoted literal whenever a literal opening bracket precedes it, including
+incomplete and escaped brackets. mksh deliberately widens every word with
+an equals sign in an unquoted literal. Its text is nonstatic, tilde is
+possible, and no suffix is guaranteed after that boundary. In possible
+declaration context, any operand containing an equals sign has a field
+bound of zero to unbounded unless all its parts are quoted literal text.
+This covers both scalar declaration expansion and ordinary expansion.
+
+Zsh deliberately uses a zero field minimum for any parameter expansion,
+including RC expansion (`${^...}`), even with surrounding literal text. A known
+prefix can stop at the first expansion and there is no guaranteed suffix
+beyond it. Braces anywhere in a parameter operand also make the upper bound
+unbounded. After the Zsh precommand modifiers `noglob`, `nocorrect`, `-`,
+`exec`, `command`, and `builtin`, the field minimum is zero, only edges
+before an expansion are guaranteed, and declaration operands use the two
+expansion contexts above. Zsh declaration names include names assembled
+from quoted literal parts. An active dollar followed by non-ASCII text or a
+represented parameter followed by a literal starting with a non-ASCII letter
+yields unsupported resolution, unbounded fields, and no basename. See
+[sh-ast#126](https://github.com/mike-north/sh-ast/issues/126).
+
+The existing dialect-free `resolveWord`, inventory and argv0 path preserve
+their historical results. Dialect-specific word facts require an explicit
+dialect. Inventory stores that dialect on each site, and argv0 follows it
+unless a caller supplies an override.
+
 ## Command inventory
 
-`enumerateCommands(root)` returns a `CommandInventory`:
+`enumerateCommands(root, options?)` returns a `CommandInventory`:
 
 ```ts
-const inventory = enumerateCommands(file);
+const inventory = enumerateCommands(file, { dialect: "bash" });
 for (const site of inventory.commands) {
-  // Command-node identity, argument indices and context are retained.
+  // site.argvFacts and site.argv share the original argument indices.
 }
 for (const uncertainty of inventory.uncertainties) {
   // The consumer decides how incomplete interpretation affects its own policy.

@@ -12,8 +12,10 @@ import type {
   Stmt,
 } from "sh-ast";
 import { isSyntaxNode, nodeArray } from "./node-helpers.js";
+import { commandWordFacts } from "./describe-word.js";
+import type { WordFacts } from "./describe-word.js";
 import { resolveWord } from "./resolve-word.js";
-import type { WordResolution } from "./resolve-word.js";
+import type { ResolveWordOptions, WordResolution } from "./resolve-word.js";
 
 /**
  * A single frame of the path from the root of the tree down to a
@@ -81,7 +83,7 @@ export type CommandContext =
 /**
  * One place in the tree representing a simple-command invocation — a `CallExpr`
  * node, together with its resolved words and the path used to reach it.
- * Facts only, matching {@link resolveWord}'s posture: no safety verdict, no
+ * Facts only, matching {@link describeWord}'s posture: no safety verdict, no
  * hardcoded command/wrapper list. A dynamic (`static: false`) `argv0` is a
  * normal, expected result — not an error and not itself reported as
  * "unknown"/"unsafe".
@@ -102,6 +104,10 @@ export interface CommandSite {
    * Args array: a null slot is retained as an unsupported resolution, never skipped.
    */
   readonly argv: readonly WordResolution[];
+  /** The dialect used for this site's word observations, when supplied to inventory. */
+  readonly dialect?: NonNullable<ResolveWordOptions["dialect"]>;
+  /** Per-word facts aligned with argv and Args, present when inventory has a dialect. */
+  readonly argvFacts?: readonly WordFacts[];
   /** The path from the tree root to this site, outermost frame first. */
   readonly context: readonly CommandContext[];
 }
@@ -132,6 +138,17 @@ export interface CommandInventory {
   commands: CommandSite[];
   /** Opaque constructs limiting nested execution inventory, in discovery order. */
   uncertainties: CommandUncertainty[];
+}
+
+/** Options for observing words at all represented command sites. @public */
+export interface EnumerateCommandsOptions {
+  /** Dialect used for every argument word. Passing it also requests per-word facts. */
+  readonly dialect: NonNullable<ResolveWordOptions["dialect"]>;
+}
+
+/** Carries the selected dialect through nested traversal. */
+interface InventoryTraversal extends CommandInventory {
+  readonly dialect: ResolveWordOptions["dialect"];
 }
 
 /**
@@ -216,7 +233,7 @@ function pushContext(
 function scanForHiddenCommands(
   root: unknown,
   context: readonly CommandContext[],
-  inventory: CommandInventory,
+  inventory: InventoryTraversal,
   depth: number,
 ): void {
   // Values still to inspect, with the next one to visit on top. Expression
@@ -281,7 +298,7 @@ function scanForHiddenCommands(
 function visitStmtList(
   stmts: readonly Stmt[],
   context: readonly CommandContext[],
-  inventory: CommandInventory,
+  inventory: InventoryTraversal,
   depth: number,
 ): void {
   for (const stmt of stmts) {
@@ -300,7 +317,7 @@ function visitStmtList(
 function visitStmt(
   stmt: Stmt,
   context: readonly CommandContext[],
-  inventory: CommandInventory,
+  inventory: InventoryTraversal,
   depth: number,
 ): void {
   if (depth > MAX_STRUCTURAL_DEPTH) {
@@ -390,7 +407,7 @@ function flattenPipelineStages(cmd: BinaryCmd): Stmt[] {
 function visitBinaryCmd(
   cmd: BinaryCmd,
   context: readonly CommandContext[],
-  inventory: CommandInventory,
+  inventory: InventoryTraversal,
   depth: number,
 ): void {
   const op = cmd.Op;
@@ -462,7 +479,7 @@ function visitBinaryCmd(
 function visitIfClause(
   clause: IfClause,
   context: readonly CommandContext[],
-  inventory: CommandInventory,
+  inventory: InventoryTraversal,
   depth: number,
 ): void {
   let current = clause;
@@ -504,7 +521,7 @@ function visitIfClause(
 function visitCommand(
   cmd: Node,
   context: readonly CommandContext[],
-  inventory: CommandInventory,
+  inventory: InventoryTraversal,
   depth: number,
 ): void {
   switch (cmd.Type) {
@@ -515,12 +532,30 @@ function visitCommand(
       // unsupported argument, not permission to shift later words left.
       const args = cmd.Args ?? [];
       if (args.length > 0) {
-        const argv = args.map((word): WordResolution =>
-          word === null
-            ? { static: false, reason: "unsupported" }
-            : resolveWord(word, { context: "command-argument" }),
-        );
-        inventory.commands.push({ node: cmd, argv0: argv[0], argv, context });
+        const { dialect } = inventory;
+        if (dialect === undefined) {
+          const argv = args.map((word): WordResolution =>
+            word === null
+              ? { static: false, reason: "unsupported" }
+              : resolveWord(word, { context: "command-argument" }),
+          );
+          inventory.commands.push({ node: cmd, argv0: argv[0], argv, context });
+        } else {
+          const wordFacts = commandWordFacts(args, {
+            context: "command-argument",
+            dialect,
+          });
+          const argvFacts = args.map((_, index) => wordFacts(index));
+          const argv = argvFacts.map(({ resolution }) => resolution);
+          inventory.commands.push({
+            node: cmd,
+            argv0: argv[0],
+            argv,
+            dialect,
+            argvFacts,
+            context,
+          });
+        }
       }
       return;
     }
@@ -654,7 +689,7 @@ function visitCommand(
 
 /**
  * Observes represented command invocations (`CallExpr`) reachable from `root`,
- * with its resolved words ({@link resolveWord}) and the path used to reach
+ * with its resolved words ({@link describeWord}) and the path used to reach
  * it ({@link CommandContext}). Descends everywhere a command can occur:
  * statement lists, both sides of `&&`/`||`/pipelines, subshells/blocks,
  * if/case branches *and* conditions, loop bodies *and* conditions, function
@@ -673,7 +708,7 @@ function visitCommand(
  * command substitutions and out-of-structural-order redirection targets
  * still come back in source order regardless of traversal order.
  *
- * Facts only, matching {@link resolveWord}'s posture: no safety verdict, no
+ * Facts only, matching {@link describeWord}'s posture: no safety verdict, no
  * command/wrapper allowlist or denylist, no dataflow. A statically unknown
  * `argv0` (`static: false`) is a normal, expected result.
  *
@@ -693,8 +728,15 @@ function visitCommand(
  * guard. No partial result is returned; callers decide how to handle refusal.
  * @public
  */
-export function enumerateCommands(root: Node): CommandInventory {
-  const inventory: CommandInventory = { commands: [], uncertainties: [] };
+export function enumerateCommands(
+  root: Node,
+  options?: EnumerateCommandsOptions,
+): CommandInventory {
+  const inventory: InventoryTraversal = {
+    commands: [],
+    uncertainties: [],
+    dialect: options?.dialect,
+  };
   if (root.Type === "File") {
     visitStmtList(nodeArray(root.Stmts), [], inventory, 0);
   } else if (root.Type === "Stmt") {
@@ -706,5 +748,8 @@ export function enumerateCommands(root: Node): CommandInventory {
     .map((site) => ({ site, offset: nodePos(site.node).Offset }))
     .sort((a, b) => a.offset - b.offset)
     .map(({ site }) => site);
-  return inventory;
+  return {
+    commands: inventory.commands,
+    uncertainties: inventory.uncertainties,
+  };
 }

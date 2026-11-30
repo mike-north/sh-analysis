@@ -16,10 +16,11 @@
  * @internal
  */
 
+import type { ResolveWordOptions } from "./resolve-word.js";
+
 /**
- * Unescaped characters that can have glob meaning in a literal word part:
- * `*` (any string), `?` (any single character), and `(` (a possible Zsh
- * pattern group or glob qualifier). Bracket expressions
+ * Unescaped characters with glob meaning across dialects: `*` and `?`.
+ * Zsh pattern groups and qualifiers are enabled separately. Bracket expressions
  * (`[...]`) are handled separately by {@link decodeUnquotedLit}'s
  * `brackets` output, since — per POSIX 2.13.1 and Bash §3.5.8.1 — a lone
  * unquoted `[` is only glob-significant when a later unquoted `]` closes
@@ -28,7 +29,7 @@
  * different, concatenated `Lit` part of the same `Word` (see
  * `resolveWord`'s cross-part bracket scan).
  */
-const GLOB_METACHARACTERS: ReadonlySet<string> = new Set(["*", "?", "("]);
+const GLOB_METACHARACTERS: ReadonlySet<string> = new Set(["*", "?"]);
 
 /** The two characters {@link decodeUnquotedLit} tracks for cross-part bracket-expression detection. */
 const BRACKET_CHARACTERS: ReadonlySet<string> = new Set(["[", "]"]);
@@ -68,10 +69,14 @@ export interface UnquotedLitResult {
  *
  * @internal
  */
-export function decodeUnquotedLit(raw: string): UnquotedLitResult {
+export function decodeUnquotedLit(
+  raw: string,
+  dialect?: ResolveWordOptions["dialect"],
+): UnquotedLitResult {
   let text = "";
   let hasGlob = false;
   let brackets = "";
+  const zshPatterns = dialect === undefined || dialect === "zsh";
   let i = 0;
   while (i < raw.length) {
     const ch = raw[i];
@@ -83,7 +88,12 @@ export function decodeUnquotedLit(raw: string): UnquotedLitResult {
       i += 2;
       continue;
     }
-    if (GLOB_METACHARACTERS.has(ch)) {
+    if (ch === "\\" && (dialect === "zsh" || dialect === "mksh")) break;
+    if (
+      GLOB_METACHARACTERS.has(ch) ||
+      (zshPatterns && ch === "(") ||
+      (dialect === "zsh" && ch === "<" && /^<\d*-\d*>/.test(raw.slice(i)))
+    ) {
       hasGlob = true;
     }
     if (BRACKET_CHARACTERS.has(ch)) {

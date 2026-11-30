@@ -1,5 +1,5 @@
 /**
- * Decodes `$'...'` (Bash ANSI-C Quoting) within an explicit Unicode-text domain.
+ * Decodes `$'...'` ANSI-C quoting within an explicit Unicode-text domain.
  * Unicode escapes support non-NUL ASCII scalars. The shell locale determines
  * the encoding of other scalars. Byte escapes require non-NUL ASCII. Literal
  * Unicode characters in the quoted part already carry text from the AST.
@@ -8,13 +8,15 @@
  * word part with `Dollar: true`, the upstream `Value` field is the raw,
  * un-decoded source text between the quotes (verified empirically against
  * mvdan.cc/sh/v3 v3.13.1 — see `test/analyze-resolve-word.test.ts`'s module
- * comment for how this was confirmed). This module fills that gap using the
- * escape table the Bash Reference Manual documents, independently of
- * whatever mvdan/sh itself does or doesn't decode.
+ * comment for how this was confirmed). Bash, Zsh and mksh share common
+ * escapes and differ in control notation, hex escape length and unknown
+ * escapes.
  *
  * @see https://www.gnu.org/software/bash/manual/bash.html#ANSI_002dC-Quoting
  * @internal
  */
+
+import type { ResolveWordOptions } from "./resolve-word.js";
 
 /**
  * Hex digit predicate for `\xHH`/`\uHHHH`/`\UHHHHHHHH`. `ch` is expected to
@@ -142,10 +144,14 @@ function readOctalDigits(
  */
 export type AnsiCDecodeResult =
   | { readonly ok: true; readonly text: string }
-  | { readonly ok: false; readonly reason: "locale" | "unsupported" };
+  | {
+      readonly ok: false;
+      readonly reason: "locale" | "unsupported";
+      readonly truncatesWord?: true;
+    };
 
 /**
- * Decodes the raw inner text of a `$'...'` (ANSI-C quoted) string per Bash
+ * Decodes the raw inner text of a `$'...'` string. Bash follows the
  * Reference Manual §3.1.2.4, "ANSI-C Quoting". `raw` is the text between
  * the quotes (mvdan/sh's `SglQuoted.Value` for a `Dollar: true` node),
  * exactly as it appears in source — not yet interpreted in any way.
@@ -153,32 +159,57 @@ export type AnsiCDecodeResult =
  * Recognized escapes: `\a \b \e \E \f \n \r \t \v \\ \' \" \?`, octal
  * `\nnn` (one to three digits), hex `\xHH` (one or two digits), Unicode
  * `\uHHHH` (one to four digits) and `\UHHHHHHHH` (one to eight digits), and
- * control-character `\cX`. An unrecognized backslash sequence (not in this
- * table, and not a recognized numeric escape) is left as-is — Bash's own
- * decoding is best-effort for malformed input, so unknown escapes remain
- * literal. A recognized non-scalar Unicode escape instead completes as
- * unsupported classification — see {@link AnsiCDecodeResult}. These semantic
- * outcomes do not suppress operational observation failures, which still propagate.
+ * control-character `\cX`. Bash preserves unknown escapes. Zsh and mksh
+ * remove the backslash from an unknown escape. Zsh supports control and meta
+ * operands with an optional hyphen. mksh consumes all the hex digits of `\x`.
+ * Its decoder records a NUL even after an earlier non-ASCII escape made the
+ * exact text uncertain.
  *
  * @internal
  */
-export function decodeAnsiCString(raw: string): AnsiCDecodeResult {
+function decodeDialectAnsiCString(
+  raw: string,
+  dialect: "bash" | "mksh" | "zsh",
+): AnsiCDecodeResult {
   let text = "";
+  let failure: "locale" | "unsupported" | undefined;
+  const nulResult = (): AnsiCDecodeResult =>
+    dialect === "mksh"
+      ? { ok: false, reason: "unsupported", truncatesWord: true }
+      : { ok: false, reason: "unsupported" };
   let i = 0;
   while (i < raw.length) {
     const ch = raw[i];
     if (ch !== "\\" || i + 1 >= raw.length) {
       // `i < raw.length` (the while guard) means indexing here is always
       // in-bounds and `ch` is a real character, not `undefined`.
-      if (ch === "\0") {
-        return { ok: false, reason: "unsupported" };
-      }
+      if (ch === "\0") return nulResult();
       text += ch;
       i += 1;
       continue;
     }
     // `i + 1 < raw.length` was just confirmed above, so this index is safe.
     const next = raw[i + 1];
+    if (dialect === "zsh" && (next === "C" || next === "M")) {
+      const start = raw[i + 2] === "-" ? i + 3 : i + 2;
+      if (start >= raw.length) break;
+      const operand = raw[start];
+      // Meta sets the high bit. A compound operand needs byte-level escape
+      // interpretation, so only ordinary ASCII and a quoted backslash can
+      // support an exact text result here.
+      const escapedBackslash = operand === "\\" && raw[start + 1] === "\\";
+      if (
+        next === "M" ||
+        operand.charCodeAt(0) > 0x7f ||
+        (operand === "\\" && !escapedBackslash)
+      )
+        return { ok: false, reason: "unsupported" };
+      const byte = operand === "?" ? 0x7f : operand.charCodeAt(0) & 0x1f;
+      if (byte === 0) return nulResult();
+      text += String.fromCharCode(byte);
+      i = start + (escapedBackslash ? 2 : 1);
+      continue;
+    }
     switch (next) {
       case "a":
         text += "\x07";
@@ -230,17 +261,25 @@ export function decodeAnsiCString(raw: string): AnsiCDecodeResult {
         i += 2;
         break;
       case "x": {
-        const { value, length } = readHexDigits(raw, i + 2, 2);
-        if (length > 0) {
-          if (!isSupportedByte(value)) {
-            return { ok: false, reason: "unsupported" };
-          }
-          text += String.fromCharCode(value);
-          i += 2 + length;
-        } else {
-          text += ch;
+        const { value, length } = readHexDigits(
+          raw,
+          i + 2,
+          dialect === "mksh" ? raw.length : 2,
+        );
+        if (length === 0) {
+          if (dialect === "zsh") return nulResult();
+          if (dialect === "bash") text += ch;
           i += 1;
+          break;
         }
+        if (value === 0) return nulResult();
+        if (!isSupportedByte(value)) {
+          if (dialect !== "mksh") return { ok: false, reason: "unsupported" };
+          failure ??= isUnicodeScalar(value) ? "locale" : "unsupported";
+        } else {
+          text += String.fromCharCode(value);
+        }
+        i += 2 + length;
         break;
       }
       case "u":
@@ -253,46 +292,48 @@ export function decodeAnsiCString(raw: string): AnsiCDecodeResult {
         if (length === 0) {
           // Not a recognized numeric escape (no valid hex digit at all):
           // leave un-decoded, same as any other unrecognized escape.
-          text += ch;
+          if (dialect === "zsh") return nulResult();
+          if (dialect === "bash") text += ch;
           i += 1;
           break;
         }
-        if (value === 0 || !isUnicodeScalar(value)) {
+        if (value === 0) return nulResult();
+        if (!isUnicodeScalar(value)) {
           // A syntactically recognized escape can still name a non-scalar
           // value. Report uncertainty for the whole word instead of encoding
           // a replacement or merging independent surrogate escapes.
-          return { ok: false, reason: "unsupported" };
+          if (dialect !== "mksh") return { ok: false, reason: "unsupported" };
+          failure ??= "unsupported";
+        } else if (!isSupportedByte(value)) {
+          if (dialect !== "mksh") return { ok: false, reason: "locale" };
+          failure ??= "locale";
+        } else {
+          text += String.fromCharCode(value);
         }
-        if (!isSupportedByte(value)) {
-          return { ok: false, reason: "locale" };
-        }
-        text += String.fromCharCode(value);
         i += 2 + length;
         break;
       }
       case "c": {
-        const controlChar = raw.charAt(i + 2);
-        if (controlChar !== "") {
-          // Bash transforms the operand's first byte, not a Unicode character.
-          // Non-ASCII operands can leave invalid UTF-8 continuation bytes behind,
-          // so they cannot support this operation's exact Unicode-text claim.
-          const operand = controlChar.charCodeAt(0);
-          if (operand > 0x7f) {
-            return { ok: false, reason: "unsupported" };
-          }
-          // ASCII control notation selects the low five bits; '?' denotes DEL.
-          const code = controlChar === "?" ? 0x7f : operand & 0x1f;
-          if (!isSupportedByte(code)) {
-            return { ok: false, reason: "unsupported" };
-          }
-          text += String.fromCharCode(code);
-          // A doubled backslash is one control operand. A single backslash
-          // before any other character leaves that following literal intact.
-          i += controlChar === "\\" && raw.charAt(i + 3) === "\\" ? 4 : 3;
-        } else {
-          text += ch;
+        const operandStart = i + 2;
+        const controlChar = raw.charAt(operandStart);
+        if (dialect === "zsh" || controlChar === "") {
+          if (dialect === "bash") text += ch;
           i += 1;
+          break;
         }
+        const operand = controlChar.charCodeAt(0);
+        if (operand > 0x7f) {
+          if (dialect !== "mksh") return { ok: false, reason: "unsupported" };
+          failure ??= "unsupported";
+        } else {
+          const code = controlChar === "?" ? 0x7f : operand & 0x1f;
+          if (code === 0) return nulResult();
+          text += String.fromCharCode(code);
+        }
+        // A doubled backslash is one control operand.
+        i =
+          operandStart +
+          (controlChar === "\\" && raw[operandStart + 1] === "\\" ? 2 : 1);
         break;
       }
       default:
@@ -300,18 +341,40 @@ export function decodeAnsiCString(raw: string): AnsiCDecodeResult {
           const { value, length } = readOctalDigits(raw, i + 1, 3);
           // Bash stores octal escape results as bytes, including modulo-256 wrapping.
           const byte = value & 0xff;
+          if (byte === 0) return nulResult();
           if (!isSupportedByte(byte)) {
-            return { ok: false, reason: "unsupported" };
+            if (dialect !== "mksh") return { ok: false, reason: "unsupported" };
+            failure ??= "unsupported";
+          } else {
+            text += String.fromCharCode(byte);
           }
-          text += String.fromCharCode(byte);
           i += 1 + length;
         } else {
-          // Not a recognized escape: leave the backslash (and whatever
-          // follows) untouched, one character at a time.
-          text += ch;
+          if (dialect === "bash") text += ch;
           i += 1;
         }
     }
   }
-  return { ok: true, text };
+  return failure === undefined
+    ? { ok: true, text }
+    : { ok: false, reason: failure };
+}
+
+/**
+ * Uses the selected shell's escape rules. The legacy dialect-free resolver
+ * applies Bash's escape table. Dash normally represents this spelling as an
+ * ordinary single-quoted part after a literal dollar sign.
+ *
+ * @internal
+ */
+export function decodeAnsiCString(
+  raw: string,
+  dialect?: ResolveWordOptions["dialect"],
+): AnsiCDecodeResult {
+  if (dialect === "posix") {
+    return raw.includes("'")
+      ? { ok: false, reason: "unsupported" }
+      : { ok: true, text: "$" + raw };
+  }
+  return decodeDialectAnsiCString(raw, dialect ?? "bash");
 }

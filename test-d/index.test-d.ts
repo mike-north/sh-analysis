@@ -61,3 +61,43 @@ expectType<RangeError>(copyRefusal.cause);
 expectError(
   new analysis.ShAnalyzeResourceError("enumerate-commands", copyCause),
 );
+
+const wordOptions: analysis.DescribeWordOptions = {
+  context: "command-argument",
+  dialect: "zsh",
+  braceExpansion: false,
+};
+const facts = analysis.describeWord({ Type: "Word", Parts: null }, wordOptions);
+expectType<analysis.WordFacts>(facts);
+expectType<WordResolution>(facts.resolution);
+expectType<readonly analysis.WordResolutionReason[]>(facts.features);
+expectType<number>(facts.fields.min);
+expectType<number | null>(facts.fields.max);
+expectType<string>(facts.knownPrefix);
+expectType<string>(facts.knownSuffix);
+expectType<boolean>(facts.quoted);
+if (facts.basename.known) expectType<string>(facts.basename.text);
+expectType<readonly analysis.WordFacts[] | undefined>(
+  inventory.commands[0].argvFacts,
+);
+expectType<analysis.DescribeWordOptions["dialect"] | undefined>(
+  inventory.commands[0].dialect,
+);
+expectError(analysis.describeWord({ Type: "Word", Parts: null }));
+expectError(analysis.describeWord({ Type: "Word", Parts: null }, {}));
+expectError(analysis.enumerateCommands(file, {}));
+const commandOptions: analysis.EnumerateCommandsOptions = { dialect: "posix" };
+expectType<CommandInventory>(analysis.enumerateCommands(file, commandOptions));
+expectType<Argv0Resolution>(
+  analysis.resolveArgv0(inventory.commands[0], { dialect: "mksh" }),
+);
+expectError(
+  analysis.describeWord({ Type: "Word", Parts: null }, { dialect: "dash" }),
+);
+
+expectType<WordResolution>(
+  analysis.resolveWord(
+    { Type: "Word", Parts: null },
+    { context: "declaration-argument", dialect: "posix" },
+  ),
+);

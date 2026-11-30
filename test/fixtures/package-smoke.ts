@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { parseSync, LangZsh } from "sh-ast";
 import {
+  describeWord,
   enumerateCommands,
   resolveArgv0,
   resolveWord,
@@ -23,6 +24,19 @@ assert.deepEqual(resolveWord(braces.Args[1]), {
   static: false,
   reason: "brace",
 });
+const [site] = enumerateCommands(parseSync('echo "$dir"/foo {a,b}'), {
+  dialect: "posix",
+}).commands;
+const pathWord = site.node.Args?.[1];
+assert.ok(pathWord);
+assert.ok(site.argvFacts);
+assert.equal(site.dialect, "posix");
+assert.deepEqual(
+  site.argvFacts[1],
+  describeWord(pathWord, { dialect: "posix" }),
+);
+assert.deepEqual(site.argvFacts[1].basename, { known: true, text: "foo" });
+assert.deepEqual(site.argv[2], { static: true, text: "{a,b}" });
 const opaque = enumerateCommands(
   parseSync('echo "${a[(r)$(printf foo)]}"', { Variant: LangZsh }),
 );

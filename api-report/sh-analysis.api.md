@@ -76,7 +76,9 @@ export interface CommandInventory {
 export interface CommandSite {
     readonly argv: readonly WordResolution[];
     readonly argv0: WordResolution;
+    readonly argvFacts?: readonly WordFacts[];
     readonly context: readonly CommandContext[];
+    readonly dialect?: NonNullable<ResolveWordOptions["dialect"]>;
     readonly node: CallExpr;
 }
 
@@ -94,6 +96,14 @@ export const DEFAULT_EMBEDDED_COMMAND_INTERPRETERS: readonly EmbeddedCommandInte
 export const DEFAULT_TRANSPARENT_WRAPPERS: readonly WrapperSpec[];
 
 // @public
+export function describeWord(word: Node_2, options: DescribeWordOptions): WordFacts;
+
+// @public
+export interface DescribeWordOptions extends ResolveWordOptions {
+    readonly dialect: NonNullable<ResolveWordOptions["dialect"]>;
+}
+
+// @public
 export interface EmbeddedCommandInterpreterSpec {
     readonly names: readonly string[];
     readonly noOperandLongOptions?: readonly string[];
@@ -107,13 +117,19 @@ export interface EmbeddedCommandInterpreterSpec {
 }
 
 // @public
-export function enumerateCommands(root: Node_2): CommandInventory;
+export function enumerateCommands(root: Node_2, options?: EnumerateCommandsOptions): CommandInventory;
+
+// @public
+export interface EnumerateCommandsOptions {
+    readonly dialect: NonNullable<ResolveWordOptions["dialect"]>;
+}
 
 // @public
 export function resolveArgv0(site: CommandSite, options?: ResolveArgv0Options): Argv0Resolution;
 
 // @public
 export interface ResolveArgv0Options {
+    readonly dialect?: NonNullable<ResolveWordOptions["dialect"]>;
     readonly embeddedCommandInterpreters?: readonly EmbeddedCommandInterpreterSpec[];
     readonly transparentWrappers?: readonly WrapperSpec[];
 }
@@ -123,7 +139,9 @@ export function resolveWord(word: Node_2, options?: ResolveWordOptions): WordRes
 
 // @public
 export interface ResolveWordOptions {
-    readonly context?: "command-argument" | "assignment-value";
+    readonly braceExpansion?: boolean;
+    readonly context?: "command-argument" | "assignment-value" | "declaration-argument";
+    readonly dialect?: "posix" | "bash" | "mksh" | "zsh";
     readonly filenameGeneration?: boolean;
 }
 
@@ -151,6 +169,25 @@ export class ShAnalyzeResourceError extends ShAnalysisError {
     readonly cause: RangeError;
     readonly code = "SH_ANALYSIS_RESOURCE";
     readonly operation: "brace-observation-copy";
+}
+
+// @public
+export interface WordFacts {
+    readonly basename: {
+        readonly known: true;
+        readonly text: string;
+    } | {
+        readonly known: false;
+    };
+    readonly features: readonly WordResolutionReason[];
+    readonly fields: {
+        readonly min: number;
+        readonly max: number | null;
+    };
+    readonly knownPrefix: string;
+    readonly knownSuffix: string;
+    readonly quoted: boolean;
+    readonly resolution: WordResolution;
 }
 
 // @public
