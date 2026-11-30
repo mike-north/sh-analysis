@@ -9,6 +9,8 @@ const workspaceFile = "pnpm-workspace.yaml";
 const defaultAgeMinutes = 1440;
 const millisecondsPerMinute = 60_000;
 const packagePin = /^((?:@[\w.-]+\/)?[\w.-]+)@(.+)$/;
+const publishTimePattern =
+  /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)$/;
 
 /** Registry requests always address a package metadata URL. */
 type RegistryFetch = (url: URL, init: RequestInit) => Promise<Response>;
@@ -22,12 +24,20 @@ interface ICheckOptions {
   readonly report?: (message: string) => void;
 }
 
-/** A package-level 404 means nothing is published, while other HTTP failures are errors. */
-async function registryTimes(
+/** JSON indexes must be objects for absent keys to mean absent versions. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Only an HTTP 200 packument with both indexes can establish publication status. */
+async function registryPackument(
   name: string,
   registry: string,
   fetchRegistry: RegistryFetch,
-): Promise<Record<string, unknown>> {
+): Promise<{
+  time: Record<string, unknown>;
+  versions: Record<string, unknown>;
+}> {
   const encodedName = encodeURIComponent(name).replace(/^%40/, "@");
   const url = new URL(
     encodedName,
@@ -35,24 +45,37 @@ async function registryTimes(
   );
   const response = await fetchRegistry(url, {
     headers: { Accept: "application/json" },
+    redirect: "manual",
     signal: AbortSignal.timeout(30_000),
   });
-  if (response.status === 404) return {};
-  if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
+  if (response.status !== 200)
+    throw new Error(`HTTP ${String(response.status)}`);
 
   const metadata: unknown = await response.json();
+  if (!isRecord(metadata) || !isRecord(metadata.time)) {
+    throw new Error(
+      "Package metadata is missing publish times or has an invalid time index",
+    );
+  }
+  if (!isRecord(metadata.versions)) {
+    throw new Error("Package metadata is missing a valid versions index");
+  }
+  return { time: metadata.time, versions: metadata.versions };
+}
+
+/** Require an explicit zone and round-trip the calendar date before applying its offset. */
+function parsePublishTime(value: unknown): number {
+  if (typeof value !== "string") return NaN;
+  const match = publishTimePattern.exec(value);
+  if (match?.[0] !== value) return NaN;
+  const day = new Date(match[1]);
   if (
-    typeof metadata !== "object" ||
-    metadata === null ||
-    !("time" in metadata)
+    Number.isNaN(day.getTime()) ||
+    day.toISOString().slice(0, 10) !== match[1]
   ) {
-    throw new Error("Package metadata is missing publish times");
+    return NaN;
   }
-  const times = metadata.time;
-  if (typeof times !== "object" || times === null || Array.isArray(times)) {
-    throw new Error("Invalid package publish times");
-  }
-  return { ...times };
+  return Date.parse(value);
 }
 
 /** Escape workflow command data so diagnostics stay on one annotation line. */
@@ -77,8 +100,12 @@ export async function checkReleaseAgeExclusions(
   const lineCounter = new LineCounter();
   const workspace = parseDocument(source, { lineCounter });
   if (workspace.errors.length) throw workspace.errors[0];
-  const ageMinutes: unknown =
+  const ageSetting: unknown =
     workspace.get("minimumReleaseAge") ?? defaultAgeMinutes;
+  const ageMinutes =
+    typeof ageSetting === "string" && ageSetting.trim() !== ""
+      ? Number(ageSetting)
+      : ageSetting;
   if (
     typeof ageMinutes !== "number" ||
     !Number.isFinite(ageMinutes) ||
@@ -113,20 +140,32 @@ export async function checkReleaseAgeExclusions(
     const versions =
       pin?.[2].split("||").map((version) => valid(version.trim())) ?? [];
     if (!pin || !versions.every((version) => version !== null)) {
-      report(
-        `${workspaceFile}:${line}: ${JSON.stringify(entry.value)} has no exact version pins to expire.`,
-      );
+      const selector = JSON.stringify(entry.value);
+      // Skip the scope marker when looking for a version separator.
+      if (entry.value.replace(/^!?@/, "").includes("@")) {
+        fail(
+          line,
+          `Unrecognized minimumReleaseAgeExclude pin ${selector}. Use an exact version.`,
+        );
+      } else {
+        report(
+          `${workspaceFile}:${line}: ${selector} has no exact version pins to expire.`,
+        );
+      }
       continue;
     }
 
     const name = pin[1];
     try {
-      const times = await registryTimes(name, registry, fetchRegistry);
+      const packument = await registryPackument(name, registry, fetchRegistry);
       const expired = versions.flatMap((version) => {
-        const published = times[version];
-        if (published === undefined) return [];
-        const timestamp =
-          typeof published === "string" ? Date.parse(published) : NaN;
+        if (!Object.hasOwn(packument.time, version)) {
+          if (Object.hasOwn(packument.versions, version)) {
+            throw new Error(`Missing publish time for ${name}@${version}`);
+          }
+          return [];
+        }
+        const timestamp = parsePublishTime(packument.time[version]);
         if (Number.isNaN(timestamp))
           throw new Error(`Invalid publish time for ${name}@${version}`);
         return now - timestamp >= ageMinutes * millisecondsPerMinute
