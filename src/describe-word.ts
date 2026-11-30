@@ -19,8 +19,8 @@ import {
   canExpandBraces,
   hasMkshAssignmentEquals,
   hasOpaqueZshParameter,
-  hasOmittedQuotedBytes,
   hasUnquotedBracketExpression,
+  hasUnrepresentedWordSyntax,
   isProtectedDeclarationAssignment,
   mkshDeclarationMaySplit,
   resolveObservedWord,
@@ -538,7 +538,9 @@ function missingWordFacts(): WordFacts {
  * native Zsh (`zsh -f`, with EXTENDED_GLOB, SH_WORD_SPLIT and GLOB_SUBST off),
  * mksh, or dash. Bash nullglob may be enabled. The caller can indicate
  * suppressed filename or brace expansion. Environment, variable values
- * (including array values) and message catalogs are arbitrary. Builtin
+ * (including array values) and message catalogs are arbitrary. Variables have
+ * no nameref, array-slice, or other attributes that change how a quoted scalar
+ * expands. Builtin
  * recognition assumes names such as command, builtin, export, readonly and
  * local refer to the shell's own utilities, with alias and function shadowing
  * outside the model. Other non-default options and caller-built or mutated
@@ -569,7 +571,7 @@ export function describeWord(
     );
   }
   const parts = nodeArray(word.Parts);
-  if (hasOmittedQuotedBytes(parts))
+  if (hasUnrepresentedWordSyntax(parts))
     return { ...missingWordFacts(), quoted: true };
   const braceExpansion = canExpandBraces(options);
   const braces = word.Parts?.includes(null)

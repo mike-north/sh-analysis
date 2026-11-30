@@ -17,3 +17,5 @@ Distinguish literal mksh nested brace groups from nested forms that can expand, 
 Keep inactive Zsh lists after unmatched braces literal. Withhold explicit-dialect word text and edges when the parser's quote spans show that quoted CRLF bytes were lost.
 
 Widen Bash field bounds for irregular brace words and document the parser limitation for raw carriage returns.
+
+Apply the irregular-brace bounds to Zsh and withhold explicit-dialect facts when syntax positions expose an unrecognized continued dollar. Document the variable-attribute assumption for quoted scalars.

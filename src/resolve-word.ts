@@ -44,7 +44,7 @@ import { nodeArray } from "./node-helpers.js";
  *   an escape crosses caller-constructed word-part boundaries; a brace candidate
  *   has escape handling this analyzer cannot trust; a word contains nil/typed
  *   nil parts or byte-valued strings; measured quote spans show missing bytes;
- *   or ANSI-C quoting produces NUL, non-ASCII
+ *   a continued dollar is represented as a literal; or ANSI-C quoting produces NUL, non-ASCII
  *   byte escapes, or non-scalar Unicode escapes (U+D800..U+DFFF or values above
  *   U+10FFFF, such as `$'\\uD800'` and `$'\\UFFFFFFFF'`). This analyzer
  *   reports exact text only for escapes whose output can be represented
@@ -711,8 +711,8 @@ function doubleQuoteLosesBytes(quote: DblQuoted): boolean {
   return false;
 }
 
-/** Detects quoted bytes lost by the parser using only trustworthy syntax spans. @internal */
-export function hasOmittedQuotedBytes(parts: readonly Node[]): boolean {
+/** Detects quoted bytes lost by the parser using only trustworthy syntax spans. */
+function hasOmittedQuotedBytes(parts: readonly Node[]): boolean {
   return parts.some((part) => {
     if (part.Type === "DblQuoted") return doubleQuoteLosesBytes(part);
     return (
@@ -726,6 +726,29 @@ export function hasOmittedQuotedBytes(parts: readonly Node[]): boolean {
       )
     );
   });
+}
+
+/** A dollar can span one or more removed backslash-LF pairs across lines. */
+function hasContinuedLiteralDollar(parts: readonly (Node | null)[]): boolean {
+  return parts.some((part) => {
+    if (part?.Type === "DblQuoted")
+      return hasContinuedLiteralDollar(part.Parts ?? []);
+    if (part?.Type !== "Lit" || part.Value !== "$") return false;
+    const { ValuePos: start, ValueEnd: end } = part;
+    const continuedLines = end.Line - start.Line;
+    return (
+      measuredPosition(start) &&
+      measuredPosition(end) &&
+      continuedLines > 0 &&
+      end.Col === 1 &&
+      end.Offset - start.Offset === 1 + 2 * continuedLines
+    );
+  });
+}
+
+/** Source positions can expose discarded quoted bytes or an unrecognized continued dollar. @internal */
+export function hasUnrepresentedWordSyntax(parts: readonly Node[]): boolean {
+  return hasOmittedQuotedBytes(parts) || hasContinuedLiteralDollar(parts);
 }
 
 /**
@@ -786,7 +809,7 @@ export function resolveObservedWord(
   if (parts.length === 0) {
     return { static: true, text: "" };
   }
-  if (options?.dialect !== undefined && hasOmittedQuotedBytes(parts))
+  if (options?.dialect !== undefined && hasUnrepresentedWordSyntax(parts))
     return { static: false, reason: "unsupported" };
   if (options?.dialect === "zsh" && hasOpaqueZshParameter(parts))
     return { static: false, reason: "unsupported" };
@@ -850,7 +873,7 @@ export function singleFieldAssignmentPrefix(
   const prefix = scalarAssignmentPrefix(parts[0]);
   if (
     prefix === undefined ||
-    (dialect !== undefined && hasOmittedQuotedBytes(parts)) ||
+    (dialect !== undefined && hasUnrepresentedWordSyntax(parts)) ||
     observeBraces(word, dialect !== "posix", dialect) !== false ||
     hasUnquotedBracketExpression(parts)
   ) {

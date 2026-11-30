@@ -70,7 +70,11 @@ field and either exact text or a fixed, nonempty component after the final slash
 - The environment, variable values and types, and message catalogs are
   arbitrary within those shell settings. An unquoted Zsh variable can be an
   array. A Bash catalog can translate `$"msg"` to `$@`, including inside a
-  brace list. An upper bound of null means unbounded.
+  brace list. Variables have no nameref, array-slice, or other attributes
+  that change how a quoted scalar expands. An upper bound of null means unbounded.
+- An explicit dialect reports `unsupported` when a literal `$` spans the
+  byte and line positions of a removed backslash-LF continuation. The parser
+  can lose the expansion that follows it. [sh-ast#129](https://github.com/mike-north/sh-ast/issues/129)
 - Bounds describe successful expansion. Callers can mark filename or brace
   expansion as suppressed. Other non-default option combinations, including
   Zsh EXTENDED_GLOB, and caller-built or mutated trees are outside the
@@ -84,23 +88,18 @@ pathname expansion and also suppresses braces in mksh. For heredoc bodies
 and delimiters pass `braceExpansion: false` alongside it. Scalar assignment
 values and POSIX mode suppress braces automatically in dialect-aware calls.
 
-Bash keeps finite list counts when the brace pass identifies balanced lists
+Bash and Zsh keep finite list counts when the brace pass identifies balanced lists
 without leftover punctuation that can change their boundaries. Unmatched
 braces, unquoted commas outside groups in brace words, and retained groups
 mixed with or nested inside recognized lists yield a zero-to-unbounded field
-count and withhold literal edges. Quoted punctuation stays literal.
+count and withhold literal edges. For example, native Zsh expands the inner
+list in `{,{{a,b}` despite the unmatched openings. Quoted punctuation stays literal.
 
 mksh leaves an inner brace list literal when its enclosing group stays
 literal, as in `{{x,y}}`. Analysis uses the retained delimiters in the brace
 operation's output to recognize that case. Nested forms that can expand, such
 as `{a,{b,c}}`, have a zero-to-unbounded field count. A flat list can still
 have a finite bound.
-
-Zsh leaves an apparent list after two unmatched opening braces literal.
-Lists that occur earlier in the same word can still expand, so a mix of
-active and inactive lists has a zero-to-unbounded field count. Analysis uses
-the retained delimiters from the brace operation to distinguish these cases
-from balanced groups and a single unmatched opening.
 
 mksh ANSI-C NUL can truncate text following the quote.
 

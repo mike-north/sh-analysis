@@ -1488,27 +1488,30 @@ describe("mksh nested braces", () => {
   });
 });
 
-describe("Zsh unbalanced brace groups", () => {
+describe("Zsh irregular brace groups", () => {
   const options = { dialect: "zsh", context: "command-argument" } as const;
 
-  // zsh -f emits one argument, including the unmatched opening braces.
+  // zsh -f leaves these unmatched forms literal. Other irregular forms
+  // can expand, so the retained delimiters cannot establish a field count.
   it.each([
-    ["{{{a,b}", "{{{a,b}"],
-    ["pre{{{a,b}post", "pre{{{a,b}post"],
-    ["{{{{a,b}}", "{{{{a,b}}"],
-    ["{{{a,b}{c,d}", "{{{a,b}{c,d}"],
-    ["{{{a,{b,c}}", "{{{a,{b,c}}"],
-    ["{{a,{{b,c}", "{{a,{{b,c}"],
-    ['x{{{a,"b"}', "x{{{a,b}"],
-    ["'{'{{{a,b}", "{{{{a,b}"],
-  ])("keeps %s literal", (source, text) => {
+    "{{{a,b}",
+    "pre{{{a,b}post",
+    "{{{{a,b}}",
+    "{{{a,b}{c,d}",
+    "{{{a,{b,c}}",
+    "{{a,{{b,c}",
+    'x{{{a,"b"}',
+    "'{'{{{a,b}",
+  ])("widens %s, which can remain literal", (source) => {
     const input = word(source, "zsh");
-    const resolution = { static: true, text };
+    const resolution = { static: false, reason: "brace" };
     expect(resolveWord(input, options)).toEqual(resolution);
     expect(describeWord(input, options)).toMatchObject({
       resolution,
-      features: [],
-      fields: { min: 1, max: 1 },
+      fields: { min: 0, max: null },
+      knownPrefix: "",
+      knownSuffix: "",
+      basename: { known: false },
     });
   });
 
@@ -1524,14 +1527,129 @@ describe("Zsh unbalanced brace groups", () => {
   // With a single unmatched opening, Zsh emits two fields. The balanced
   // form also expands, even though the generic tree retains both wrappers.
   it.each(["{{a,b}", "{{{a,b}}", "{{{a,b}}}", '"{"{{a,b}'])(
-    "retains the two-field count for the expandable form %s",
+    "widens the expandable form %s beyond its observed two fields",
     (source) => {
       expect(describeWord(word(source, "zsh"), options)).toMatchObject({
         resolution: { static: false, reason: "brace" },
-        fields: { min: 2, max: 2 },
+        fields: { min: 0, max: null },
       });
     },
   );
+
+  // zsh -f prints <{,{a> and <{,{b> for the first form. The sweep also
+  // found an inner range followed by a list that produced six fields.
+  it.each([
+    ["{,{{a,b}", 2],
+    ["p{,{{a..c}{a,}/post", 6],
+    ["pre,{a,b}post", 2],
+    ["pre}post", 1],
+  ])("widens %s, observed as %i fields", (source) => {
+    expect(describeWord(word(source, "zsh"), options)).toMatchObject({
+      resolution: { static: false, reason: "brace" },
+      fields: { min: 0, max: null },
+      knownPrefix: "",
+      knownSuffix: "",
+      basename: { known: false },
+    });
+  });
+
+  it.each([
+    ["{a,{b,c}}", 3],
+    ["p{a,b}{c,d}q", 4],
+  ])("keeps the clean list %s at exactly %i fields", (source, count) => {
+    expect(describeWord(word(source, "zsh"), options).fields).toEqual({
+      min: count,
+      max: count,
+    });
+  });
+});
+
+describe("line continuations after a literal dollar", () => {
+  const continuation = "\\\n";
+  const unsupported = { static: false, reason: "unsupported" } as const;
+
+  it.each(["bash", "posix", "zsh", "mksh"] as const)(
+    "withholds the continued braced parameter in %s",
+    (dialect) => {
+      // With a unset, the four shells print <px> for the unquoted word.
+      const options = { dialect, context: "command-argument" } as const;
+      const source = `p$${continuation}{a:-x}`;
+      for (const spelling of [
+        source,
+        `"${source}"`,
+        `p$${continuation.repeat(2)}{a:-x}`,
+      ]) {
+        const input = word(spelling, dialect);
+        expect(resolveWord(input, options)).toEqual(unsupported);
+        expect(describeWord(input, options)).toMatchObject({
+          resolution: unsupported,
+          fields: { min: 0, max: null },
+          knownPrefix: "",
+          knownSuffix: "",
+          basename: { known: false },
+        });
+      }
+      expect(
+        resolveWord(word(source, dialect), { context: "command-argument" }),
+      ).toEqual({
+        static: true,
+        text: "p${a:-x}",
+      });
+    },
+  );
+
+  it("withholds a continued dollar before Bash brace-list punctuation", () => {
+    // Bash prints one field, <p>, with a unset.
+    const options = { dialect: "bash", context: "command-argument" } as const;
+    expect(
+      describeWord(word(`p$${continuation}{a,b}`, "bash"), options),
+    ).toMatchObject({
+      resolution: unsupported,
+      fields: { min: 0, max: null },
+    });
+  });
+
+  it.each(["bash", "mksh"] as const)(
+    "withholds the continued quoted command name in %s",
+    (dialect) => {
+      // Both shells run printf and print OK.
+      const [site] = enumerateCommands(
+        parseSync(`p$${continuation}"rintf" '%s\\n' OK`, {
+          Variant: variants[dialect],
+        }),
+        { dialect },
+      ).commands;
+      expect(site.argvFacts?.[0]?.resolution).toEqual(unsupported);
+      expect(resolveArgv0(site).effective).toEqual(unsupported);
+    },
+  );
+
+  it("withholds the continued Zsh tilde parameter", () => {
+    // zsh -f prints <p/x> with root unset.
+    const options = { dialect: "zsh", context: "command-argument" } as const;
+    expect(
+      describeWord(word(`p$${continuation}~root/x`, "zsh"), options),
+    ).toMatchObject({
+      resolution: unsupported,
+      knownPrefix: "",
+      knownSuffix: "",
+      basename: { known: false },
+    });
+  });
+
+  it("keeps an escaped dollar literal and recognizes a represented parameter", () => {
+    const options = { dialect: "bash", context: "command-argument" } as const;
+    expect(
+      resolveWord(word(`p\\$${continuation}tail`, "bash"), options),
+    ).toEqual({
+      static: true,
+      text: "p$tail",
+    });
+    expect(resolveWord(word(`p$${continuation}x`, "bash"), options)).toEqual({
+      static: false,
+      reason: "expansion",
+    });
+  });
 });
 
 describe("quoted CRLF lost by the parser", () => {

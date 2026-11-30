@@ -53,8 +53,8 @@ function hasUnplacedBracePunctuation(part: Node | null): boolean {
   );
 }
 
-/** Bash can re-pair retained delimiters with neighboring brace lists. */
-function observeBashBraceGroups(word: Word): BraceObservation {
+/** Bash and Zsh can re-pair retained delimiters with neighboring brace lists. */
+function observeRegularBraceGroups(word: Word): BraceObservation {
   let retainedDepth = 0;
   let retainedGroup = false;
   let recognizedList = false;
@@ -111,26 +111,6 @@ function observeMkshBraceGroups(word: Word): BraceObservation {
   return retainedList ? "unbounded" : word;
 }
 
-/** Two unmatched openings make Zsh leave the remaining brace lists literal. */
-function observeZshBraceGroups(word: Word): BraceObservation {
-  const unmatched: number[] = [];
-  let firstList = -1;
-  let lastList = -1;
-  for (const [index, part] of (word.Parts ?? []).entries()) {
-    const delimiter = retainedBrace(part);
-    if (delimiter === "{") unmatched.push(index);
-    if (delimiter === "}") unmatched.pop();
-    if (part?.Type === "BraceExp") {
-      if (firstList === -1) firstList = index;
-      lastList = index;
-    }
-  }
-  if (firstList === -1) return false;
-  const secondOpening = unmatched.at(1);
-  if (secondOpening === undefined || lastList < secondOpening) return word;
-  return firstList < secondOpening ? "unbounded" : false;
-}
-
 /**
  * Exclude protected openings locally, then let Go own brace grammar on an isolated copy.
  * Escape discrepancies remain uncertainty; this module never reparses brace syntax itself.
@@ -173,8 +153,9 @@ export function observeBraces(
     return "unsupported";
   }
   if (!enabled) return false;
+  const checksGroupBoundaries = dialect === "bash" || dialect === "zsh";
   if (!candidate)
-    return dialect === "bash" && unquotedClosing ? "unbounded" : false;
+    return checksGroupBoundaries && unquotedClosing ? "unbounded" : false;
   if (escaped) {
     // mksh needs an unquoted comma. Protected commas alone cannot form a list.
     if (dialect === "mksh" && !unquotedComma) return false;
@@ -189,9 +170,8 @@ export function observeBraces(
     }
     throw error;
   }
-  if (dialect === "bash") return observeBashBraceGroups(observed);
+  if (checksGroupBoundaries) return observeRegularBraceGroups(observed);
   if (dialect === "mksh") return observeMkshBraceGroups(observed);
-  if (dialect === "zsh") return observeZshBraceGroups(observed);
   // SplitBraces' boolean reports processing, not necessarily a resulting BraceExp.
   return observed.Parts?.some((part) => part?.Type === "BraceExp")
     ? observed
