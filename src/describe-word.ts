@@ -19,6 +19,7 @@ import {
   canExpandBraces,
   hasMkshAssignmentEquals,
   hasOpaqueZshParameter,
+  hasOmittedQuotedBytes,
   hasUnquotedBracketExpression,
   isProtectedDeclarationAssignment,
   mkshDeclarationMaySplit,
@@ -563,6 +564,8 @@ export function describeWord(
     );
   }
   const parts = nodeArray(word.Parts);
+  if (hasOmittedQuotedBytes(parts))
+    return { ...missingWordFacts(), quoted: true };
   const braceExpansion = canExpandBraces(options);
   const braces = word.Parts?.includes(null)
     ? "unsupported"

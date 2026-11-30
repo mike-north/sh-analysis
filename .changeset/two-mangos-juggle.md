@@ -13,3 +13,5 @@ Observe declaration operands across dialects and combine declaration and ordinar
 Widen mksh words containing equals and Zsh words containing parameter expansions. Apply declaration observations through Zsh precommands and quote-removed names. Withhold text where a Zsh parameter literal may contain part of a Unicode name.
 
 Distinguish literal mksh nested brace groups from nested forms that can expand, and widen field bounds for the latter.
+
+Keep inactive Zsh lists after unmatched braces literal. Withhold explicit-dialect word text and edges when the parser's quote spans show that quoted CRLF bytes were lost.

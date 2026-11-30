@@ -1,5 +1,6 @@
 /** Resolves faithful upstream word records without evaluating shell expansions. */
-import type { Node } from "sh-ast";
+import { nodeEnd, nodePos } from "sh-ast";
+import type { DblQuoted, Node, SyntaxPos } from "sh-ast";
 import { observeBraces } from "./brace-observation.js";
 import { decodeAnsiCString } from "./ansi-c-escapes.js";
 import { decodeDblQuotedLit, decodeUnquotedLit } from "./decode-lit.js";
@@ -42,7 +43,8 @@ import { nodeArray } from "./node-helpers.js";
  *   a literal contains a backslash whose meaning depends on missing context;
  *   an escape crosses caller-constructed word-part boundaries; a brace candidate
  *   has escape handling this analyzer cannot trust; a word contains nil/typed
- *   nil parts or byte-valued strings; or ANSI-C quoting produces NUL, non-ASCII
+ *   nil parts or byte-valued strings; measured quote spans show missing bytes;
+ *   or ANSI-C quoting produces NUL, non-ASCII
  *   byte escapes, or non-scalar Unicode escapes (U+D800..U+DFFF or values above
  *   U+10FFFF, such as `$'\\uD800'` and `$'\\UFFFFFFFF'`). This analyzer
  *   reports exact text only for escapes whose output can be represented
@@ -648,6 +650,84 @@ export function hasOpaqueZshParameter(parts: readonly Node[]): boolean {
   return false;
 }
 
+/** A source position can establish a byte span only when the parser recorded it. */
+function measuredPosition(position: SyntaxPos): boolean {
+  return position.IsValid && !position.IsRecovered && !position.OffsetOverflow;
+}
+
+const utf8 = new TextEncoder();
+
+/** A represented newline can hide a dropped CR when the source span is wider. */
+function quotedSpanLosesBytes(
+  value: string,
+  start: SyntaxPos,
+  end: SyntaxPos,
+  openerBytes = 0,
+): boolean {
+  return (
+    value.includes("\n") &&
+    measuredPosition(start) &&
+    measuredPosition(end) &&
+    end.Line > start.Line &&
+    end.Offset - start.Offset - openerBytes > utf8.encode(value).length
+  );
+}
+
+/** Double-quoted Lit spans can also include the start of a line continuation. */
+function doubleQuoteLosesBytes(quote: DblQuoted): boolean {
+  const parts = quote.Parts ?? [];
+  for (const [index, part] of parts.entries()) {
+    if (
+      part?.Type !== "Lit" ||
+      typeof part.Value !== "string" ||
+      !part.Value.includes("\n")
+    )
+      continue;
+    const { ValuePos: start, ValueEnd: end, Value: value } = part;
+    const next = parts.at(index + 1);
+    const right = next ? nodePos(next) : quote.Right;
+    // A removed continuation separates this Lit from the next syntax boundary.
+    if (
+      measuredPosition(right) &&
+      end.Offset === right.Offset &&
+      end.Line === right.Line &&
+      quotedSpanLosesBytes(value, start, end)
+    )
+      return true;
+
+    // A leading CR can shift the Lit's own start to the LF. A normal leading
+    // continuation puts the Lit on a later line instead.
+    if (!value.startsWith("\n") || !measuredPosition(start)) continue;
+    const previous = index === 0 ? undefined : parts.at(index - 1);
+    const left = previous ? nodeEnd(previous) : quote.Left;
+    const openerBytes = previous ? 0 : quote.Dollar ? 2 : 1;
+    if (
+      measuredPosition(left) &&
+      start.Line === left.Line &&
+      start.Offset === left.Offset + openerBytes + 1
+    )
+      return true;
+  }
+  return false;
+}
+
+/** Detects quoted bytes lost by the parser using only trustworthy syntax spans. @internal */
+export function hasOmittedQuotedBytes(parts: readonly Node[]): boolean {
+  return parts.some((part) => {
+    if (part.Type === "DblQuoted") return doubleQuoteLosesBytes(part);
+    return (
+      part.Type === "SglQuoted" &&
+      typeof part.Value === "string" &&
+      quotedSpanLosesBytes(
+        part.Value,
+        part.Left,
+        part.Right,
+        part.Dollar ? 2 : 1,
+      )
+    );
+  });
+}
+
 /**
  * Determines whether a `Word` node is statically a known string, and if
  * so, what that string is — the atom of shell-AST static analysis (e.g.
@@ -706,6 +786,8 @@ export function resolveObservedWord(
   if (parts.length === 0) {
     return { static: true, text: "" };
   }
+  if (options?.dialect !== undefined && hasOmittedQuotedBytes(parts))
+    return { static: false, reason: "unsupported" };
   if (options?.dialect === "zsh" && hasOpaqueZshParameter(parts))
     return { static: false, reason: "unsupported" };
   if (options?.dialect === "mksh" && hasMkshAssignmentEquals(parts))
@@ -768,6 +850,7 @@ export function singleFieldAssignmentPrefix(
   const prefix = scalarAssignmentPrefix(parts[0]);
   if (
     prefix === undefined ||
+    (dialect !== undefined && hasOmittedQuotedBytes(parts)) ||
     observeBraces(word, dialect !== "posix", dialect) !== false ||
     hasUnquotedBracketExpression(parts)
   ) {

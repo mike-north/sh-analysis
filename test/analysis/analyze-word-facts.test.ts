@@ -1487,3 +1487,119 @@ describe("mksh nested braces", () => {
     });
   });
 });
+
+describe("Zsh unbalanced brace groups", () => {
+  const options = { dialect: "zsh", context: "command-argument" } as const;
+
+  // zsh -f emits one argument, including the unmatched opening braces.
+  it.each([
+    ["{{{a,b}", "{{{a,b}"],
+    ["pre{{{a,b}post", "pre{{{a,b}post"],
+    ["{{{{a,b}}", "{{{{a,b}}"],
+    ["{{{a,b}{c,d}", "{{{a,b}{c,d}"],
+    ["{{{a,{b,c}}", "{{{a,{b,c}}"],
+    ["{{a,{{b,c}", "{{a,{{b,c}"],
+    ['x{{{a,"b"}', "x{{{a,b}"],
+    ["'{'{{{a,b}", "{{{{a,b}"],
+  ])("keeps %s literal", (source, text) => {
+    const input = word(source, "zsh");
+    const resolution = { static: true, text };
+    expect(resolveWord(input, options)).toEqual(resolution);
+    expect(describeWord(input, options)).toMatchObject({
+      resolution,
+      features: [],
+      fields: { min: 1, max: 1 },
+    });
+  });
+
+  // zsh -f emits <a{{{c,d}> and <b{{{c,d}>. The generic brace tree sees
+  // both apparent lists, so it cannot supply an exact count for the mix.
+  it("widens the bound when a list expands before unmatched braces", () => {
+    expect(describeWord(word("{a,b}{{{c,d}", "zsh"), options)).toMatchObject({
+      resolution: { static: false, reason: "brace" },
+      fields: { min: 0, max: null },
+    });
+  });
+
+  // With a single unmatched opening, Zsh emits two fields. The balanced
+  // form also expands, even though the generic tree retains both wrappers.
+  it.each(["{{a,b}", "{{{a,b}}", "{{{a,b}}}", '"{"{{a,b}'])(
+    "retains the two-field count for the expandable form %s",
+    (source) => {
+      expect(describeWord(word(source, "zsh"), options)).toMatchObject({
+        resolution: { static: false, reason: "brace" },
+        fields: { min: 2, max: 2 },
+      });
+    },
+  );
+});
+
+describe("quoted CRLF lost by the parser", () => {
+  it.each(["bash", "posix", "zsh", "mksh"] as const)(
+    "withholds text and edges under explicit %s when byte positions show a loss",
+    (dialect) => {
+      const options = { dialect, context: "command-argument" } as const;
+      const unsupported = { static: false, reason: "unsupported" } as const;
+      // Both quote forms preserve 61 0d 0a 62 in the shell. The parser value
+      // drops 0d, so even the outside edges must be withheld for this word.
+      for (const source of [
+        "'a\r\nb'",
+        '"a\r\nb"',
+        '"\r\na"',
+        "pre/'é\r\n𐐀'/tail",
+      ]) {
+        const input = word(source, dialect);
+        expect(resolveWord(input, options)).toEqual(unsupported);
+        expect(describeWord(input, options)).toMatchObject({
+          resolution: unsupported,
+          features: ["unsupported"],
+          knownPrefix: "",
+          knownSuffix: "",
+          basename: { known: false },
+        });
+      }
+      if (dialect !== "posix") {
+        expect(resolveWord(word("$'a\r\nb'", dialect), options)).toEqual(
+          unsupported,
+        );
+      }
+      expect(
+        resolveWord(word("'a\r\nb'", dialect), { context: "command-argument" }),
+      ).toEqual({
+        static: true,
+        text: "a\nb",
+      });
+    },
+  );
+
+  it("keeps ordinary quoted LF, UTF-8, and a removed line continuation precise", () => {
+    const options = { dialect: "bash", context: "command-argument" } as const;
+    for (const [source, text] of [
+      ["'é\n𐐀'", "é\n𐐀"],
+      ['"a\nb"', "a\nb"],
+      ['"a\nb\\\nc"', "a\nbc"],
+      ['"a\nb\\\n"', "a\nb"],
+      ['"\\\na\nb"', "a\nb"],
+      ["'a\rb'", "a\rb"],
+    ]) {
+      expect(resolveWord(word(source, "bash"), options)).toEqual({
+        static: true,
+        text,
+      });
+    }
+  });
+
+  it("withholds a quoted command name when the parser drops its CR", () => {
+    const [site] = enumerateCommands(parseSync("command -- 'a\r\nb'"), {
+      dialect: "bash",
+    }).commands;
+    expect(site.argvFacts?.[2]?.resolution).toEqual({
+      static: false,
+      reason: "unsupported",
+    });
+    expect(resolveArgv0(site).effective).toEqual({
+      static: false,
+      reason: "unsupported",
+    });
+  });
+});

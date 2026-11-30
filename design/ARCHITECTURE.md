@@ -55,6 +55,10 @@ field and either exact text or a fixed, nonempty component after the final slash
 
 - The tree comes from the `sh-ast` parser for the selected dialect. The caller
   supplies the enclosing word context and any known expansion suppression.
+- sh-ast 0.13.0 can drop the carriage return from quoted CRLF. When byte spans
+  expose missing quoted text, an explicit dialect yields `unsupported` and
+  withholds literal edges and the basename. Otherwise the analyzer has only
+  the text delivered by the parser. [sh-ast#127](https://github.com/mike-north/sh-ast/issues/127)
 - The shell runs a non-interactive script with default options. Bash uses
   normal mode and its defaults for failglob and extglob, and may enable
   nullglob. Native Zsh means `zsh -f` defaults, with EXTENDED_GLOB,
@@ -84,6 +88,12 @@ literal, as in `{{x,y}}`. Analysis uses the retained delimiters in the brace
 operation's output to recognize that case. Nested forms that can expand, such
 as `{a,{b,c}}`, have a zero-to-unbounded field count. A flat list can still
 have a finite bound.
+
+Zsh leaves an apparent list after two unmatched opening braces literal.
+Lists that occur earlier in the same word can still expand, so a mix of
+active and inactive lists has a zero-to-unbounded field count. Analysis uses
+the retained delimiters from the brace operation to distinguish these cases
+from balanced groups and a single unmatched opening.
 
 mksh ANSI-C NUL can truncate text following the quote.
 
