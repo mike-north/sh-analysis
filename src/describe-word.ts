@@ -566,7 +566,7 @@ export function describeWord(
   const braceExpansion = canExpandBraces(options);
   const braces = word.Parts?.includes(null)
     ? "unsupported"
-    : observeBraces(word, braceExpansion);
+    : observeBraces(word, braceExpansion, options.dialect);
   const resolution = resolveObservedWord(word, options, braces);
   const declarationAssignment = isProtectedDeclarationAssignment(
     parts,
@@ -592,8 +592,7 @@ export function describeWord(
   );
   const { features, quoted } = observation;
   if (!resolution.static) features.add(resolution.reason);
-  const braceParts =
-    braces && braces !== "unsupported" ? braces.Parts : word.Parts;
+  const braceParts = typeof braces === "object" ? braces.Parts : word.Parts;
   const expanded =
     braceExpansion &&
     ((braces !== false && braces !== "unsupported") ||
@@ -615,6 +614,7 @@ export function describeWord(
       options.context === "declaration-argument" &&
       mkshDeclarationMaySplit(parts)) ||
     braces === "unsupported" ||
+    braces === "unbounded" ||
     glob
   )
     fields = { min: 0, max: null };

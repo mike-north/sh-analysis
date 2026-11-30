@@ -716,7 +716,7 @@ export function resolveObservedWord(
     mkshDeclarationMaySplit(parts)
   )
     return { static: false, reason: "unsupported" };
-  braces ??= observeBraces(word, canExpandBraces(options));
+  braces ??= observeBraces(word, canExpandBraces(options), options?.dialect);
   if (braces === "unsupported") {
     return { static: false, reason: "unsupported" };
   }
@@ -768,7 +768,7 @@ export function singleFieldAssignmentPrefix(
   const prefix = scalarAssignmentPrefix(parts[0]);
   if (
     prefix === undefined ||
-    observeBraces(word, dialect !== "posix") !== false ||
+    observeBraces(word, dialect !== "posix", dialect) !== false ||
     hasUnquotedBracketExpression(parts)
   ) {
     return undefined;

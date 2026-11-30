@@ -79,6 +79,12 @@ pathname expansion and also suppresses braces in mksh. For heredoc bodies
 and delimiters pass `braceExpansion: false` alongside it. Scalar assignment
 values and POSIX mode suppress braces automatically in dialect-aware calls.
 
+mksh leaves an inner brace list literal when its enclosing group stays
+literal, as in `{{x,y}}`. Analysis uses the retained delimiters in the brace
+operation's output to recognize that case. Nested forms that can expand, such
+as `{a,{b,c}}`, have a zero-to-unbounded field count. A flat list can still
+have a finite bound.
+
 mksh ANSI-C NUL can truncate text following the quote.
 
 Inventory uses the effective shell utility to observe assignment-shaped

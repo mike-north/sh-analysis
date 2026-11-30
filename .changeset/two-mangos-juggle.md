@@ -11,3 +11,5 @@ Account for list expansion in quoted parameter operands, possibly empty Zsh pref
 Observe declaration operands across dialects and combine declaration and ordinary expansion facts when the utility is unresolved. Widen Bash and mksh bracket-shaped tilde operands and report unsupported Zsh Unicode parameters that the parser represents as literals.
 
 Widen mksh words containing equals and Zsh words containing parameter expansions. Apply declaration observations through Zsh precommands and quote-removed names. Withhold text where a Zsh parameter literal may contain part of a Unicode name.
+
+Distinguish literal mksh nested brace groups from nested forms that can expand, and widen field bounds for the latter.

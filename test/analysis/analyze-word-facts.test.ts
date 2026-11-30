@@ -1414,3 +1414,76 @@ describe("mksh and Zsh conservative word facts", () => {
     }
   });
 });
+
+describe("mksh nested braces", () => {
+  const options = { dialect: "mksh", context: "command-argument" } as const;
+
+  // mksh R59 prints one literal field for each of these forms.
+  it.each([
+    ["{{x,y}}", "{{x,y}}"],
+    ["pre{{x,y}}post", "pre{{x,y}}post"],
+    ["{x{a,b}}", "{x{a,b}}"],
+    ["{{a,b}x}", "{{a,b}x}"],
+    ["{{a,b}}{{c,d}}", "{{a,b}}{{c,d}}"],
+    ["{{a,b}", "{{a,b}"],
+    ['"{{x,y}}"', "{{x,y}}"],
+    ["{'{x,y}'}", "{{x,y}}"],
+    [String.raw`\{\{x,y\}\}`, "{{x,y}}"],
+    [String.raw`{\{x\,y\}}`, "{{x,y}}"],
+  ])("keeps %s as a single literal field", (source, text) => {
+    const input = word(source, "mksh");
+    const resolution = { static: true, text };
+    expect(resolveWord(input, options)).toEqual(resolution);
+    expect(describeWord(input, options)).toMatchObject({
+      resolution,
+      features: [],
+      fields: { min: 1, max: 1 },
+      knownPrefix: text,
+      knownSuffix: text,
+    });
+  });
+
+  // The listed counts are the fields observed in mksh R59 with braceexpand on.
+  it.each([
+    ["{a,{b,c}}", 3],
+    ["{{a,b},c}", 3],
+    ["{a,{b,{c,d}}}", 4],
+    ["{a,{{b,c}}}", 2],
+    ["{{x,y}}{a,b}", 2],
+    ["{a,b}{{x,y}}", 2],
+    [String.raw`\{{x,y}\}`, 2],
+    [String.raw`{\{x,y\}}`, 2],
+  ])("widens the field count for %s, observed as %i fields", (source) => {
+    expect(describeWord(word(source, "mksh"), options)).toMatchObject({
+      resolution: { static: false },
+      fields: { min: 0, max: null },
+      knownSuffix: "",
+    });
+  });
+
+  // The quoted outer brace tokens leave an ordinary two-item list inside.
+  it.each(["{a,b}", '"{"{x,y}"}"', '{a,"{b,c}"}'])(
+    "keeps the exact two-field bound for the flat list %s",
+    (source) => {
+      expect(describeWord(word(source, "mksh"), options)).toMatchObject({
+        resolution: { static: false, reason: "brace" },
+        fields: { min: 2, max: 2 },
+      });
+    },
+  );
+
+  // mksh +o braceexpand prints one literal field, after quote removal.
+  it.each([
+    ["{{x,y}}", "{{x,y}}"],
+    ["{a,{b,c}}", "{a,{b,c}}"],
+    [String.raw`\{{x,y}\}`, "{{x,y}}"],
+    ['"{"{x,y}"}"', "{{x,y}}"],
+  ])("keeps %s literal when brace expansion is disabled", (source, text) => {
+    expect(
+      describeWord(word(source, "mksh"), { ...options, braceExpansion: false }),
+    ).toMatchObject({
+      resolution: { static: true, text },
+      fields: { min: 1, max: 1 },
+    });
+  });
+});
