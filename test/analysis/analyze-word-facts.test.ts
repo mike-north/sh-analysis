@@ -1757,6 +1757,30 @@ describe("line continuations immediately after a dollar", () => {
     },
   );
 
+  it("withholds Zsh substitutions after two continuations (sh-ast#133)", () => {
+    // zsh -f joins only one continuation before `(`. With A B as positional
+    // arguments, `set -- $\<LF>\<LF>((1+2))` reports "command not found: 1+2"
+    // and leaves no fields, and `f p/$\<LF>\<LF>()/end` defines functions.
+    const twice = continuation.repeat(2);
+    for (const source of [
+      `$${twice}((1+2))`,
+      `p/$${twice}((1+2))x/end`,
+      `p/$${twice}()/end`,
+      `$${twice}(date)`,
+      `$${continuation.repeat(3)}(date)`,
+    ]) {
+      expectUnsupported(source, "zsh");
+    }
+    // One continuation, Zsh brackets, and the other shells keep joined facts.
+    expectSameAsJoined(`p/$${continuation}((1+2))x/end`, "zsh");
+    expectSameAsJoined(`p/$${continuation}(date)x/end`, "zsh");
+    expectSameAsJoined(`x$${twice}[1+2]`, "zsh");
+    for (const dialect of nonZsh) {
+      expectSameAsJoined(`p/$${twice}((1+2))x/end`, dialect);
+      expectSameAsJoined(`p/$${twice}(date)x/end`, dialect);
+    }
+  });
+
   it("joins the continued Zsh tilde parameter", () => {
     // zsh -f prints <p/x> with root unset.
     expectSameAsJoined(`p$${continuation}~root/x`, "zsh");
