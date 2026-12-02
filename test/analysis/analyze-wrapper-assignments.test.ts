@@ -205,6 +205,11 @@ describe("utility assignment operands", () => {
     ['env FOO="$(date)" git push', 2],
     ['sudo FOO="$x" git push', 2],
     ['env -i A=1 FOO="$x" git push', 4],
+    // Bash joins the array indices for a quoted [*] expansion.
+    ['env A="${!a[*]}" git', 2],
+    // Bash, Zsh, dash and mksh pass one field with an escaped opening brace.
+    ['env A="${x:-\\{}" git', 2],
+    [String.raw`env A="$x"\# git`, 2],
   ])("%s finds git after the assignments", (source, index) => {
     const result = resolve(source);
     expect(result.chainIndices).toEqual([0, index]);
@@ -218,6 +223,9 @@ describe("utility assignment operands", () => {
     'env FOO="$@" git push',
     'env FOO="${array[@]}" git push',
     'env FOO="${val:-$@}" git push',
+    'env A="${!a[@]}" git',
+    // A Bash message catalog can translate hello to $@ and forward a list.
+    'env A="${x:-$"hello"}" git',
   ])("%s stops at a value that can produce multiple fields", (source) => {
     const result = resolve(source);
     expect(result.chainIndices).toEqual([0, 1]);
@@ -241,6 +249,17 @@ describe("utility assignment operands", () => {
       expect(result.effective).toEqual({ static: false, reason: "expansion" });
     },
   );
+
+  it("stops at an unquoted Zsh extended glob operator after a quoted value", () => {
+    // With EXTENDED_GLOB and x empty, A="$x"# matches both A and A=.
+    const file = parseSync('x=; env A="$x"# git', { Variant: LangZsh });
+    const [site] = enumerateCommands(file).commands;
+    for (const options of [undefined, { dialect: "zsh" }] as const) {
+      const result = resolveArgv0(site, options);
+      expect(result.chainIndices).toEqual([0, 1]);
+      expect(result.effective).toEqual({ static: false, reason: "expansion" });
+    }
+  });
 
   it.each(["A=~/x", "A=$'\\u00e9'", 'A=~"/x"'])(
     "finds the wrapped interpreter after the single assignment operand %s",

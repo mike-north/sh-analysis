@@ -236,6 +236,13 @@ function parameter(
     observation.features.add("glob");
   const maySplit = !quoted && !zsh;
   if (maySplit || explicitGlob) observation.generatedGlob = true;
+  // Bash's plain ${!array[*]} joins its indices inside double quotes.
+  const joinedArrayIndices =
+    quoted &&
+    subscript === "*" &&
+    part.Exp === null &&
+    part.Repl === null &&
+    part.Slice === null;
   const mayProduceList =
     (zsh &&
       (part.Flags !== null || explicitSplit || part.RcExpand === OptOn)) ||
@@ -246,7 +253,7 @@ function parameter(
         zshRange ||
         zshNamedValue ||
         (!quoted && zsh && (special === "*" || subscript === "*")) ||
-        part.Excl ||
+        (part.Excl && !joinedArrayIndices) ||
         operandMayForwardList ||
         nested?.many === true));
   return dynamic(quoted && !mayProduceList, maySplit || mayProduceList);
@@ -401,15 +408,21 @@ function summarizePart(
   return dynamic(part.Type === "SglQuoted", part.Type !== "SglQuoted");
 }
 
-/** Any brace under a Zsh parameter can invalidate the apparent operand boundary. */
+/** An exposed brace under a Zsh parameter can invalidate the operand boundary. */
 function zshParameterContainsBrace(part: ParamExp): boolean {
   let found = false;
   walk(part, (node) => {
     if (found || node?.Type === "CmdSubst" || node?.Type === "ProcSubst")
       return false;
+    // An escaped opening brace remains literal. Keep treating a visible
+    // closing brace as potentially mispaired by the binding.
     found =
       node?.Type === "BraceExp" ||
-      ((node?.Type === "Lit" || node?.Type === "SglQuoted") &&
+      (node?.Type === "Lit" &&
+        typeof node.Value === "string" &&
+        (node.Value.includes("}") ||
+          /^(?:\\[\s\S]|[^\\{])*\{/u.test(node.Value))) ||
+      (node?.Type === "SglQuoted" &&
         typeof node.Value === "string" &&
         /[{}]/.test(node.Value));
     return !found;
@@ -482,12 +495,16 @@ function quotedValueIsScalar(
   quote: DblQuoted,
   dialect: ResolveWordOptions["dialect"],
 ): boolean {
-  // Without a dialect, also account for Zsh's list-producing syntax.
-  const observation = startObservation({ dialect: dialect ?? "zsh" });
-  const fragment = summarize(quote, "dblquoted", observation);
-  return (
-    !fragment.many && !observation.missing && !observation.opaqueBraceOperand
-  );
+  // Without a dialect, account for both Bash translation and Zsh operators.
+  const dialects =
+    dialect === undefined ? (["bash", "zsh"] as const) : [dialect];
+  return dialects.every((candidate) => {
+    const observation = startObservation({ dialect: candidate });
+    const fragment = summarize(quote, "dblquoted", observation);
+    return (
+      !fragment.many && !observation.missing && !observation.opaqueBraceOperand
+    );
+  });
 }
 
 /**
@@ -513,9 +530,16 @@ export function singleFieldAssignmentPrefix(
     return undefined;
   }
   for (const part of parts) {
-    // A dialect-free tree can carry a Zsh numeric glob in an unquoted Lit.
-    const partDialect = part.Type === "Lit" ? (dialect ?? "zsh") : dialect;
-    const result = resolvePart(part, "unquoted", true, partDialect);
+    if (part.Type === "Lit") {
+      // Wrapper options do not establish whether EXTENDED_GLOB is enabled.
+      if (
+        typeof part.Value !== "string" ||
+        decodeUnquotedLit(part.Value, dialect ?? "zsh", true).hasGlob
+      )
+        return undefined;
+      continue;
+    }
+    const result = resolvePart(part, "unquoted", true, dialect);
     if (result.ok) continue;
     if (part.Type === "SglQuoted" && part.Dollar && result.reason === "locale")
       continue;

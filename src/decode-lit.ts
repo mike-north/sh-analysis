@@ -65,13 +65,15 @@ export interface UnquotedLitResult {
  * metacharacter or bracket character suppresses its special meaning, so
  * `hasGlob` and `brackets` only ever reflect *unescaped* occurrences.
  * The caller decides whether filename generation can occur in the word's
- * enclosing syntax.
+ * enclosing syntax. When Zsh's EXTENDED_GLOB may be active, unescaped `#`
+ * and `^` are also pattern operators.
  *
  * @internal
  */
 export function decodeUnquotedLit(
   raw: string,
   dialect?: ResolveWordOptions["dialect"],
+  zshExtendedGlob = false,
 ): UnquotedLitResult {
   let text = "";
   let hasGlob = false;
@@ -92,6 +94,7 @@ export function decodeUnquotedLit(
     if (
       GLOB_METACHARACTERS.has(ch) ||
       (zshPatterns && ch === "(") ||
+      (zshPatterns && zshExtendedGlob && (ch === "#" || ch === "^")) ||
       (dialect === "zsh" && ch === "<" && /^<\d*-\d*>/.test(raw.slice(i)))
     ) {
       hasGlob = true;
