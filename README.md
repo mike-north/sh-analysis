@@ -8,7 +8,8 @@ Find every program a shell script runs, even behind `sudo`, `env` or `nice`, and
 when the answer is "can't tell", such as a command hidden in a variable or inside `bash -c '…'`.
 `sh-analysis` reads the syntax tree from [`sh-ast`](https://github.com/mike-north/sh-ast) and
 gives you facts about it: what each word resolves to, every command site and how it is reached,
-the wrapper chain in front of a command, and whether an interpreter runs an embedded program.
+the wrapper chain in front of a command, the initial commands selected by argument launchers,
+and whether an interpreter runs an embedded program.
 When a value depends on run time, you get a reason (`expansion`, `glob`, `tilde`, …) instead of
 a guess.
 
@@ -214,41 +215,45 @@ console.log(resolveArgv0(site));
 a wrapper's own operands such as `env PATH=…`.
 
 The default wrappers are `command`, `exec`, `env`, `nohup`, `nice`, `time`, `timeout` and `sudo`
-(`DEFAULT_TRANSPARENT_WRAPPERS`). They are plain, frozen data. Pass your own table to add a
-wrapper or to drop one:
+(`DEFAULT_TRANSPARENT_WRAPPERS`). The table is frozen. Pass a replacement `transparentWrappers`
+array to add or drop entries, or an empty array to disable wrapper following.
+
+### Find commands launched by `xargs` and `find`
+
+`resolveCommandLaunches(site)` reports initial command words at a site, including when a
+transparent wrapper leads to the launcher. `xargs` assembles invocations from those words and
+its input. Each `find` execution primary supplies its own command words and terminator.
 
 ```js
 import { parseSync } from "sh-ast";
-import {
-  DEFAULT_TRANSPARENT_WRAPPERS,
-  enumerateCommands,
-  resolveArgv0,
-} from "sh-analysis";
+import { enumerateCommands, resolveCommandLaunches } from "sh-analysis";
 
-const site = enumerateCommands(
-  parseSync("find . -name '*.tmp' -print0 | xargs -0 -n 10 rm -f"),
-).commands[1];
+const script = `
+  xargs -0 -n 10 sudo gh api
+  find . -name '*.json' -exec gh api {} +
+`;
 
-console.log(resolveArgv0(site).effective);
-
-const xargs = {
-  names: ["xargs"],
-  noArgFlags: ["-0", "-r", "-t"],
-  argFlags: ["-n", "-P", "-I"],
-};
-console.log(
-  resolveArgv0(site, {
-    transparentWrappers: [...DEFAULT_TRANSPARENT_WRAPPERS, xargs],
-  }).effective,
-);
+for (const site of enumerateCommands(parseSync(script)).commands) {
+  for (const launch of resolveCommandLaunches(site)) {
+    if (launch.state === "located") {
+      console.log(launch.initialArgv0.effective);
+    }
+  }
+}
 ```
 
-```text
-{ static: true, text: 'xargs' }
-{ static: true, text: 'rm' }
-```
+Both examples resolve to `gh` through the initial words. `commandIndex` points to the first word
+(`sudo` in the first example). For `find`, `endIndex` points to `;` or `+`, so
+`site.argv.slice(commandIndex, endIndex)` selects the initial words without the terminator.
+The indices refer to the original site. The observation describes the command template before
+the launcher appends arguments or substitutes placeholders.
 
-An empty table (`transparentWrappers: []`) turns wrapper following off.
+Bare `xargs` reports `state: 'default'` with `command: 'echo'`. When an expansion or an unmodeled
+option obscures a boundary, the observation reports `state: 'unknown'` with a reason and the
+relevant word's index. A site can yield several launches, as with two `find -exec` clauses.
+The frozen `DEFAULT_COMMAND_LAUNCHERS` table covers POSIX and common GNU/BSD `xargs` options and
+the `find` primaries `-exec`, `-execdir`, `-ok` and `-okdir`. Pass `commandLaunchers` to replace
+the table, or `[]` to disable launcher recognition.
 
 ### Spot interpreters that run embedded code
 

@@ -8,6 +8,7 @@ import { commandWordFacts } from "./describe-word.js";
 import { deepFreeze } from "./deep-freeze.js";
 import { nodeArray } from "./node-helpers.js";
 import type { CommandSite } from "./enumerate-commands.js";
+import type { WordFacts } from "./describe-word.js";
 import { singleFieldAssignmentPrefix } from "./resolve-word.js";
 import type { ResolveWordOptions, WordResolution } from "./resolve-word.js";
 
@@ -754,8 +755,8 @@ export interface Argv0Resolution {
    * `FOO=bar rm x`) that were skipped to reach argv0. This is a distinct
    * mechanism from a wrapper's own `VAR=val` *operands* (e.g. `env`'s or
    * `sudo`'s, see {@link WrapperSpec.assignmentOperands}) — always
-   * exactly `CommandSite.node.Assigns`'s length, independent of the
-   * wrapper chain found afterward.
+   * exactly `CommandSite.node.Assigns`'s length for a direct {@link resolveArgv0}
+   * call, independent of the wrapper chain found afterward.
    */
   readonly assignmentsSkipped: number;
 }
@@ -842,11 +843,15 @@ function matchesWholeOrAttachedFlag(
  * operand word needed (the final flag was `noArgFlags`, or an `argFlags`
  * character had an attached operand), `'two'` if the next, separate word
  * is the final `argFlags` character's operand, or `'no-match'` if `text`
- * isn't a valid cluster/attached form for `spec` at all.
+ * isn't a valid cluster/attached form for `spec` at all. An optional operand
+ * consumes only the remainder of its token, if any. The caller handles
+ * long flags and end-of-options markers.
+ * @internal
  */
-function matchShortFlagCluster(
+export function matchShortFlagCluster(
   text: string,
-  spec: WrapperSpec,
+  spec: Pick<WrapperSpec, "noArgFlags" | "argFlags">,
+  optionalArgFlags?: readonly string[],
 ): "one" | "two" | "no-match" {
   if (!text.startsWith("-") || text.startsWith("--") || text.length < 2) {
     return "no-match";
@@ -860,6 +865,7 @@ function matchShortFlagCluster(
     if (spec.argFlags?.includes(flagToken) === true) {
       return chars.slice(i + 1).length > 0 ? "one" : "two";
     }
+    if (optionalArgFlags?.includes(flagToken) === true) return "one";
     return "no-match";
   }
   // Every character matched a noArgFlags entry — a pure no-operand
@@ -1555,6 +1561,24 @@ export function resolveArgv0(
   site: CommandSite,
   options?: ResolveArgv0Options,
 ): Argv0Resolution {
+  return prepareArgv0Resolution(site, options).resolve();
+}
+
+/**
+ * Shares wrapper assumptions and dialect-aware argument observations across the
+ * outer invocation and its launch ranges. Ranges use filtered argv positions
+ * internally and report provenance in the original site's coordinates.
+ * @internal
+ */
+export function prepareArgv0Resolution(
+  site: CommandSite,
+  options?: ResolveArgv0Options,
+): {
+  readonly argv: readonly WordResolution[];
+  readonly originalIndex: (index: number) => number;
+  readonly isSingleField: (index: number) => boolean;
+  readonly resolve: (start?: number, end?: number) => Argv0Resolution;
+} {
   if (site.argv.length === 0) {
     throw new TypeError(
       "resolveArgv0 expects a CommandSite with at least one argv word",
@@ -1597,10 +1621,10 @@ export function resolveArgv0(
       validateInterpreterSpec(spec, index);
     }
   }
-  const assignmentsSkipped = nodeArray(site.node.Assigns).length;
   const dialect = options?.dialect ?? site.dialect;
   let argv = site.argv;
   let indices: number[] | undefined;
+  let fieldFacts: (WordFacts | undefined)[] | undefined;
   if (dialect !== undefined) {
     const args = site.node.Args ?? [];
     const wordFacts = commandWordFacts(args, {
@@ -1613,25 +1637,61 @@ export function resolveArgv0(
       const facts = observed?.[index] ?? (word ? wordFacts(index) : undefined);
       return facts?.fields.max === 0
         ? []
-        : [{ index, resolution: facts?.resolution ?? resolution }];
+        : [{ index, resolution: facts?.resolution ?? resolution, facts }];
     });
-    if (present.length === 0) {
-      const effective = { static: false, reason: "unsupported" } as const;
-      return {
-        chain: [effective],
-        chainIndices: [0],
-        effective,
-        assignmentsSkipped,
-      };
-    }
     argv = present.map(({ resolution }) => resolution);
     indices = present.map(({ index }) => index);
+    fieldFacts = present.map(({ facts }) => facts);
   }
   const originalIndex = (index: number): number => indices?.[index] ?? index;
+  return {
+    argv,
+    originalIndex,
+    isSingleField: (index) => {
+      if (argv.at(index)?.static) return true;
+      const fields = fieldFacts?.[index]?.fields;
+      return fields?.min === 1 && fields.max === 1;
+    },
+    resolve: (start = 0, end = argv.length) =>
+      resolveArgv0Range(
+        site,
+        end === argv.length ? argv : argv.slice(start, end),
+        end === argv.length ? start : 0,
+        end === argv.length
+          ? originalIndex
+          : (index) => originalIndex(start + index),
+        start === 0 ? nodeArray(site.node.Assigns).length : 0,
+        dialect,
+        wrappers,
+        interpreters,
+      ),
+  };
+}
+
+/** Follows only the words belonging to this invocation, keeping their original indices. */
+function resolveArgv0Range(
+  site: CommandSite,
+  argv: readonly WordResolution[],
+  start: number,
+  originalIndex: (index: number) => number,
+  assignmentsSkipped: number,
+  dialect: ResolveArgv0Options["dialect"],
+  wrappers: readonly WrapperSpec[],
+  interpreters: readonly EmbeddedCommandInterpreterSpec[],
+): Argv0Resolution {
+  if (argv.length === 0) {
+    const effective = { static: false, reason: "unsupported" } as const;
+    return {
+      chain: [effective],
+      chainIndices: [0],
+      effective,
+      assignmentsSkipped,
+    };
+  }
   const chain: Argv0ChainWord[] = [];
   // Provenance is captured at discovery, so repeated text and skipped operands are unambiguous.
   const chainIndices: number[] = [];
-  let index = 0;
+  let index = start;
   while (index < argv.length) {
     // `index < argv.length` just checked above, so this is a real element.
     const word = argv[index];

@@ -24,6 +24,23 @@ if (frame.kind === "function") {
 expectType<FlagsArithm>(inventory.uncertainties[0].node);
 expectType<"opaque-zsh-subscript">(inventory.uncertainties[0].reason);
 expectType<Argv0Resolution>(analysis.resolveArgv0(inventory.commands[0]));
+expectType<readonly analysis.CommandLauncherSpec[]>(
+  analysis.DEFAULT_COMMAND_LAUNCHERS,
+);
+const launches = analysis.resolveCommandLaunches(inventory.commands[0], {
+  commandLaunchers: [{ kind: "options", names: ["batch"], argFlags: ["-j"] }],
+});
+expectType<readonly analysis.CommandLaunch[]>(launches);
+const launch = launches[0];
+if (launch.state === "located") {
+  expectType<number>(launch.commandIndex);
+  expectType<number | undefined>(launch.endIndex);
+  expectType<Argv0Resolution>(launch.initialArgv0);
+} else if (launch.state === "default") {
+  expectType<string>(launch.command);
+} else {
+  expectType<analysis.CommandLaunchUnknownReason>(launch.reason);
+}
 expectType<WordResolution>(
   analysis.resolveWord({ Type: "Word", Parts: null } satisfies Word, {
     filenameGeneration: false,

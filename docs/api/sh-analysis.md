@@ -128,6 +128,17 @@ Known limits: the table models common option spellings, not a full emulation of 
 </td></tr>
 <tr><td>
 
+[resolveCommandLaunches(site, options)](./sh-analysis.resolvecommandlaunches.md)
+
+</td><td>
+
+Observes the command templates of a site's effective argument launcher, in source order. Uses [resolveArgv0()](./sh-analysis.resolveargv0.md) assumptions for both the outer site and the initial words of each launch. A site with no recognized effective launcher or no launch action yields an empty list. An undecidable launcher option or clause boundary yields an unknown observation after any earlier located actions.
+
+The default option grammar covers full GNU long option names, short clusters and BSD operand-taking extensions. The find grammar covers GNU/POSIX primary arities. Analysis describes argv boundaries without validating option values, modeling launcher input, or predicting which expression branches execute.
+
+</td></tr>
+<tr><td>
+
 [resolveWord(word, options)](./sh-analysis.resolveword.md)
 
 </td><td>
@@ -237,6 +248,15 @@ Options accepted by [resolveArgv0()](./sh-analysis.resolveargv0.md)<!-- -->.
 </td></tr>
 <tr><td>
 
+[ResolveCommandLaunchesOptions](./sh-analysis.resolvecommandlaunchesoptions.md)
+
+</td><td>
+
+Options for locating launches and following wrappers in their initial words.
+
+</td></tr>
+<tr><td>
+
 [ResolveWordOptions](./sh-analysis.resolvewordoptions.md)
 
 </td><td>
@@ -280,6 +300,15 @@ Description
 
 </th></tr></thead>
 <tbody><tr><td>
+
+[DEFAULT\_COMMAND\_LAUNCHERS](./sh-analysis.default_command_launchers.md)
+
+</td><td>
+
+Frozen launcher grammars for POSIX, GNU findutils and common BSD `xargs` option spellings, and GNU/POSIX `find` execution primaries.
+
+</td></tr>
+<tr><td>
 
 [DEFAULT\_EMBEDDED\_COMMAND\_INTERPRETERS](./sh-analysis.default_embedded_command_interpreters.md)
 
@@ -353,6 +382,33 @@ A single frame of the path from the root of the tree down to a [CommandSite](./s
 A `Block` grouping (`{ ...; }`<!-- -->) and a `TimeClause` (`time cmd`<!-- -->) are deliberately transparent — grouping and timing a command doesn't change how it's reached, so no frame is added for either.
 
 A future \*\*minor\*\* release may add a `kind` for a newly modeled construct. Include a `default` case in a `switch` over `.kind` to handle future variants.
+
+</td></tr>
+<tr><td>
+
+[CommandLaunch](./sh-analysis.commandlaunch.md)
+
+</td><td>
+
+A command template selected by a launcher, a default utility, or an uncertain boundary. Every index is zero-based in the original [CommandSite.argv](./sh-analysis.commandsite.argv.md)<!-- -->.
+
+</td></tr>
+<tr><td>
+
+[CommandLauncherSpec](./sh-analysis.commandlauncherspec.md)
+
+</td><td>
+
+Describes where an argument launcher takes its command words from. Names match exact resolved text first, then the basename of an absolute path.
+
+</td></tr>
+<tr><td>
+
+[CommandLaunchUnknownReason](./sh-analysis.commandlaunchunknownreason.md)
+
+</td><td>
+
+Why a launcher boundary could not be determined from the observed words.
 
 </td></tr>
 <tr><td>
