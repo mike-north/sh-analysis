@@ -207,14 +207,31 @@ describe("utility assignment operands", () => {
     ['env -i A=1 FOO="$x" git push', 4],
     // Bash joins the array indices for a quoted [*] expansion.
     ['env A="${!a[*]}" git', 2],
-    // Bash, Zsh, dash and mksh pass one field with an escaped opening brace.
-    ['env A="${x:-\\{}" git', 2],
     [String.raw`env A="$x"\# git`, 2],
   ])("%s finds git after the assignments", (source, index) => {
     const result = resolve(source);
     expect(result.chainIndices).toEqual([0, index]);
     expect(result.effective).toEqual({ static: true, text: "git" });
   });
+
+  it("uses Bash word facts for a quoted scalar without runtime attributes", () => {
+    const file = parseSync('r="x printf"; env A="$r" true');
+    const [site] = enumerateCommands(file, { dialect: "bash" }).commands;
+    expect(site.argvFacts?.[1]?.fields).toEqual({ min: 1, max: 1 });
+    const result = resolveArgv0(site);
+    expect(result.chainIndices).toEqual([0, 2]);
+    expect(result.effective).toEqual({ static: true, text: "true" });
+  });
+
+  // Bash, Zsh, dash and mksh pass each escaped brace in one argument.
+  it.each(['env A="${x:-\\{}" true', 'env A="${x:-\\}}" true'])(
+    "%s preserves the operand boundary",
+    (source) => {
+      const result = resolve(source);
+      expect(result.chainIndices).toEqual([0, 2]);
+      expect(result.effective).toEqual({ static: true, text: "true" });
+    },
+  );
 
   // Bash word splitting and the quoted "$@" and "${array[@]}" expansions
   // can each produce additional arguments before git.
@@ -259,6 +276,20 @@ describe("utility assignment operands", () => {
       expect(result.chainIndices).toEqual([0, 1]);
       expect(result.effective).toEqual({ static: false, reason: "expansion" });
     }
+  });
+
+  it("stops at a Zsh split modifier after a line continuation", () => {
+    // Zsh passes A=v, printf and true when x is 'v printf'.
+    const source = 'x="v printf"; env A="${' + "\\\n" + '=x}" true';
+    const file = parseSync(source, { Variant: LangZsh });
+    const [site] = enumerateCommands(file).commands;
+    for (const options of [undefined, { dialect: "zsh" }] as const) {
+      const result = resolveArgv0(site, options);
+      expect(result.chainIndices).toEqual([0, 1]);
+      expect(result.effective).toEqual({ static: false, reason: "expansion" });
+    }
+    const [withFacts] = enumerateCommands(file, { dialect: "zsh" }).commands;
+    expect(withFacts.argvFacts?.[1]?.fields).toEqual({ min: 0, max: null });
   });
 
   it.each(["A=~/x", "A=$'\\u00e9'", 'A=~"/x"'])(

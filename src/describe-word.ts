@@ -230,7 +230,14 @@ function parameter(
     part.Index === null &&
     typeof special === "string" &&
     /^[a-zA-Z_][a-zA-Z_0-9]*$/.test(special);
-  const explicitSplit = zsh && part.Split === OptOn;
+  // sh-ast can represent a continued ${=name} as an assignment operator
+  // without a target. That shape cannot rule out Zsh's split modifier.
+  const mayExplicitlySplit =
+    zsh &&
+    (part.Split === OptOn ||
+      (part.Param === null &&
+        part.NestedParam === null &&
+        part.Exp?.Op === AssignUnset));
   const explicitGlob = zsh && part.GlobSubst === OptOn && !quoted;
   if (explicitGlob && filenameGeneration !== false)
     observation.features.add("glob");
@@ -245,7 +252,7 @@ function parameter(
     part.Slice === null;
   const mayProduceList =
     (zsh &&
-      (part.Flags !== null || explicitSplit || part.RcExpand === OptOn)) ||
+      (part.Flags !== null || mayExplicitlySplit || part.RcExpand === OptOn)) ||
     (!part.Length &&
       !part.IsSet &&
       (special === "@" ||
@@ -414,14 +421,11 @@ function zshParameterContainsBrace(part: ParamExp): boolean {
   walk(part, (node) => {
     if (found || node?.Type === "CmdSubst" || node?.Type === "ProcSubst")
       return false;
-    // An escaped opening brace remains literal. Keep treating a visible
-    // closing brace as potentially mispaired by the binding.
     found =
       node?.Type === "BraceExp" ||
       (node?.Type === "Lit" &&
         typeof node.Value === "string" &&
-        (node.Value.includes("}") ||
-          /^(?:\\[\s\S]|[^\\{])*\{/u.test(node.Value))) ||
+        decodeUnquotedLit(node.Value, "zsh").hasBrace) ||
       (node?.Type === "SglQuoted" &&
         typeof node.Value === "string" &&
         /[{}]/.test(node.Value));
@@ -633,8 +637,8 @@ function missingWordFacts(): WordFacts {
  * suppressed filename or brace expansion. Environment, variable values
  * (including array values) and message catalogs are arbitrary. Variables have
  * no nameref, array-slice, or other attributes that change how a quoted scalar
- * expands. Builtin
- * recognition assumes names such as command, builtin, export, readonly and
+ * expands. {@link resolveArgv0} uses this same assumption for quoted wrapper
+ * assignments. Builtin recognition assumes names such as command, builtin, export, readonly and
  * local refer to the shell's own utilities, with alias and function shadowing
  * outside the model. Other non-default options and caller-built or mutated
  * syntax are outside the guarantee. Unbounded cases retain no literal edge

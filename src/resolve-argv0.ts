@@ -1493,7 +1493,8 @@ function validateInterpreterSpec(
  * both directions are followed identically to any built-in entry.
  *
  * Wrappers can skip an assignment with a fixed scalar prefix when its syntax
- * guarantees one field even though its value is uncertain. Otherwise, four
+ * guarantees one field under the variable assumptions of {@link describeWord},
+ * even though its value is uncertain. Otherwise, four
  * distinct cases all stop the chain immediately at that word rather than
  * falling back to any other guess:
  *

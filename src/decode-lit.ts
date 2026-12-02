@@ -45,6 +45,8 @@ export interface UnquotedLitResult {
   readonly text: string;
   /** An unescaped character with possible glob meaning. */
   readonly hasGlob: boolean;
+  /** An unescaped opening or closing brace in the literal payload. */
+  readonly hasBrace: boolean;
   /**
    * Every unescaped `[` or `]` in `raw`, concatenated in source order (e.g.
    * `raw`'s unescaped occurrences in `"a[b]c]"` yield `"[]]"`). A caller
@@ -77,6 +79,7 @@ export function decodeUnquotedLit(
 ): UnquotedLitResult {
   let text = "";
   let hasGlob = false;
+  let hasBrace = false;
   let brackets = "";
   const zshPatterns = dialect === undefined || dialect === "zsh";
   let i = 0;
@@ -102,10 +105,11 @@ export function decodeUnquotedLit(
     if (BRACKET_CHARACTERS.has(ch)) {
       brackets += ch;
     }
+    hasBrace ||= ch === "{" || ch === "}";
     text += ch;
     i += 1;
   }
-  return { text, hasGlob, brackets };
+  return { text, hasGlob, hasBrace, brackets };
 }
 
 /** Characters that a backslash can escape inside double quotes. */
