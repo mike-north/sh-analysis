@@ -10,7 +10,7 @@ import {
   OptOn,
   walk,
 } from "sh-ast";
-import type { Node, ParamExp, Word } from "sh-ast";
+import type { DblQuoted, Node, ParamExp, Word } from "sh-ast";
 import { observeBraces } from "./brace-observation.js";
 import { decodeUnquotedLit } from "./decode-lit.js";
 import { nodeArray } from "./node-helpers.js";
@@ -26,6 +26,7 @@ import {
   resolveObservedWord,
   resolvePart,
   resolveWord,
+  scalarAssignmentPrefix,
   wordFilenameExpansions,
   zshAssignmentValueStart,
 } from "./resolve-word.js";
@@ -106,6 +107,21 @@ interface Observation {
   mkshEquals: boolean;
   /** mksh's NUL handling can discard text following an ANSI-C quote. */
   truncatesWord: boolean;
+}
+
+/** Starts an observation for a word or quoted fragment under the given options. */
+function startObservation(options: DescribeWordOptions): Observation {
+  return {
+    options,
+    features: new Set(),
+    quoted: false,
+    generatedGlob: false,
+    missing: false,
+    opaqueBraceOperand: false,
+    zshParameter: false,
+    mkshEquals: false,
+    truncatesWord: false,
+  };
 }
 
 /** Builds a fragment with fixed literal text, optionally retained even when empty. */
@@ -461,6 +477,59 @@ function summarize(
   return merged;
 }
 
+/** A double quote can still contain a list expansion, such as "$@". */
+function quotedValueIsScalar(
+  quote: DblQuoted,
+  dialect: ResolveWordOptions["dialect"],
+): boolean {
+  // Without a dialect, also account for Zsh's list-producing syntax.
+  const observation = startObservation({ dialect: dialect ?? "zsh" });
+  const fragment = summarize(quote, "dblquoted", observation);
+  return (
+    !fragment.many && !observation.missing && !observation.opaqueBraceOperand
+  );
+}
+
+/**
+ * Returns the fixed scalar assignment prefix of a one-field wrapper operand.
+ * The prefix anchors the field. Quoted scalar expansions and Bash tilde
+ * replacements preserve its boundary, as do locale-dependent ANSI-C quotes.
+ * Brace and pathname expansion must be ruled out for the full word.
+ * @internal
+ */
+export function singleFieldAssignmentPrefix(
+  word: Node | null | undefined,
+  dialect?: ResolveWordOptions["dialect"],
+): string | undefined {
+  if (word?.Type !== "Word" || word.Parts?.includes(null)) return undefined;
+  const parts = nodeArray(word.Parts);
+  const prefix = scalarAssignmentPrefix(parts[0]);
+  if (
+    prefix === undefined ||
+    (dialect !== undefined && hasUnsupportedWordSyntax(word, parts, dialect)) ||
+    observeBraces(word, dialect !== "posix", dialect) !== false ||
+    hasUnquotedBracketExpression(parts)
+  ) {
+    return undefined;
+  }
+  for (const part of parts) {
+    // A dialect-free tree can carry a Zsh numeric glob in an unquoted Lit.
+    const partDialect = part.Type === "Lit" ? (dialect ?? "zsh") : dialect;
+    const result = resolvePart(part, "unquoted", true, partDialect);
+    if (result.ok) continue;
+    if (part.Type === "SglQuoted" && part.Dollar && result.reason === "locale")
+      continue;
+    if (
+      part.Type === "DblQuoted" &&
+      result.reason === "expansion" &&
+      quotedValueIsScalar(part, dialect)
+    )
+      continue;
+    return undefined;
+  }
+  return prefix;
+}
+
 /** Counts literal brace alternatives and records how many lack a field anchor. */
 function literalAlternatives(
   parts: readonly (Node | null)[] | null,
@@ -582,19 +651,9 @@ export function describeWord(
     parts,
     options,
   );
-  const observation: Observation = {
-    options: declarationAssignment
-      ? { ...options, filenameGeneration: false }
-      : options,
-    features: new Set(),
-    quoted: false,
-    generatedGlob: false,
-    missing: false,
-    opaqueBraceOperand: false,
-    zshParameter: false,
-    mkshEquals: false,
-    truncatesWord: false,
-  };
+  const observation = startObservation(
+    declarationAssignment ? { ...options, filenameGeneration: false } : options,
+  );
   const fragment = summarize(
     word,
     options.context === undefined ? "unknown" : "unquoted",

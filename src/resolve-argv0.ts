@@ -4,11 +4,13 @@
  * a command is safe, permitted, installed, or guaranteed to execute successfully.
  */
 import { ShAnalyzeInvalidWrapperSpecError } from "./errors.js";
-import { commandWordFacts } from "./describe-word.js";
+import {
+  commandWordFacts,
+  singleFieldAssignmentPrefix,
+} from "./describe-word.js";
 import { deepFreeze } from "./deep-freeze.js";
 import { nodeArray } from "./node-helpers.js";
 import type { CommandSite } from "./enumerate-commands.js";
-import { singleFieldAssignmentPrefix } from "./resolve-word.js";
 import type { ResolveWordOptions, WordResolution } from "./resolve-word.js";
 
 /**
@@ -967,7 +969,9 @@ function advancePastWrapperOperands(
       ? word.text
       : assignmentGrammar !== undefined &&
           (assignmentGrammar === "env" || !optionsEnded) &&
-          (word.reason === "tilde" || word.reason === "locale")
+          (word.reason === "tilde" ||
+            word.reason === "locale" ||
+            word.reason === "expansion")
         ? singleFieldAssignmentPrefix(
             site.node.Args?.[originalIndex(index)],
             dialect,

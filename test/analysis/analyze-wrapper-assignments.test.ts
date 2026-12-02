@@ -17,12 +17,14 @@ import type {
 import { LangZsh, parseSync } from "sh-ast";
 import { ShAnalyzeInvalidWrapperSpecError } from "../../src/index.js";
 
-/** Resolve the sole simple command in a fixture without executing its source. */
+/** Resolve the sole outer command in a fixture without executing its source. */
 function resolve(
   source: string,
   options?: ResolveArgv0Options,
 ): Argv0Resolution {
-  const sites = enumerateCommands(parseSync(source)).commands;
+  const sites = enumerateCommands(parseSync(source)).commands.filter(
+    (site) => site.context.length === 0,
+  );
   expect(sites).toHaveLength(1);
   const site = sites.at(0);
   if (site === undefined) {
@@ -196,12 +198,49 @@ describe("utility assignment operands", () => {
     });
   });
 
-  it("dynamic operands remain unresolved rather than skipped as assignments", () => {
-    expect(resolve('env A-B="$x" rm').effective).toEqual({
-      static: false,
-      reason: "expansion",
-    });
+  // Bash keeps a quoted scalar expansion in the same field as its prefix,
+  // including when the value contains spaces. env and sudo consume that field.
+  it.each([
+    ['env FOO="$val" git push', 2],
+    ['env FOO="$(date)" git push', 2],
+    ['sudo FOO="$x" git push', 2],
+    ['env -i A=1 FOO="$x" git push', 4],
+  ])("%s finds git after the assignments", (source, index) => {
+    const result = resolve(source);
+    expect(result.chainIndices).toEqual([0, index]);
+    expect(result.effective).toEqual({ static: true, text: "git" });
   });
+
+  // Bash word splitting and the quoted "$@" and "${array[@]}" expansions
+  // can each produce additional arguments before git.
+  it.each([
+    "env FOO=$val git push",
+    'env FOO="$@" git push',
+    'env FOO="${array[@]}" git push',
+    'env FOO="${val:-$@}" git push',
+  ])("%s stops at a value that can produce multiple fields", (source) => {
+    const result = resolve(source);
+    expect(result.chainIndices).toEqual([0, 1]);
+    expect(result.effective).toEqual({ static: false, reason: "expansion" });
+  });
+
+  it("requires a fixed scalar assignment prefix", () => {
+    const result = resolve('env A-B="$x" rm');
+    expect(result.chainIndices).toEqual([0, 1]);
+    expect(result.effective).toEqual({ static: false, reason: "expansion" });
+  });
+
+  // Native Zsh can split ${=val} or match multiple paths with a numeric glob.
+  it.each(['FOO="${=val}"', 'FOO="$val"<1-2>'])(
+    "stops at a Zsh operand that can produce multiple fields (%s)",
+    (operand) => {
+      const file = parseSync(`env ${operand} git push`, { Variant: LangZsh });
+      const [site] = enumerateCommands(file).commands;
+      const result = resolveArgv0(site);
+      expect(result.chainIndices).toEqual([0, 1]);
+      expect(result.effective).toEqual({ static: false, reason: "expansion" });
+    },
+  );
 
   it.each(["A=~/x", "A=$'\\u00e9'", 'A=~"/x"'])(
     "finds the wrapped interpreter after the single assignment operand %s",
