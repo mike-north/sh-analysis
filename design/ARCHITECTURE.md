@@ -80,11 +80,6 @@ field and either exact text or a fixed, nonempty component after the final slash
   parameter operands still produce. The check covers the word's parameter and
   arithmetic operands. Commands inside substitutions are checked at their own
   sites. [sh-ast#125](https://github.com/mike-north/sh-ast/issues/125)
-- Zsh joins only one backslash-LF between a dollar and `(`; the parser joins
-  every one. A Zsh word whose `$(` or `$((` content starts two or more lines
-  after the dollar reports `unsupported`, conservatively including blank lines
-  after the opener. Command inventory still follows the parser's tree for
-  these words. [sh-ast#133](https://github.com/mike-north/sh-ast/issues/133)
 - Bounds describe successful expansion. Callers can mark filename or brace
   expansion as suppressed. Other non-default option combinations, including
   Zsh EXTENDED_GLOB, and caller-built or mutated trees are outside the

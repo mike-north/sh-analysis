@@ -571,7 +571,7 @@ export function describeWord(
     );
   }
   const parts = nodeArray(word.Parts);
-  if (hasUnsupportedWordSyntax(word, parts, options.dialect))
+  if (hasUnsupportedWordSyntax(word, parts))
     return { ...missingWordFacts(), quoted: true };
   const braceExpansion = canExpandBraces(options);
   const braces = word.Parts?.includes(null)
