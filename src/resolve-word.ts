@@ -661,8 +661,8 @@ export function hasOpaqueZshParameter(parts: readonly Node[]): boolean {
   return false;
 }
 
-/** A source position can establish a byte span only when the parser recorded it. */
-function measuredPosition(position: SyntaxPos): boolean {
+/** Whether a syntax position has reliable byte offsets. @internal */
+export function measuredPosition(position: SyntaxPos): boolean {
   return position.IsValid && !position.IsRecovered && !position.OffsetOverflow;
 }
 

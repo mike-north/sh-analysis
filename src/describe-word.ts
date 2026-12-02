@@ -8,6 +8,9 @@ import {
   DefaultUnset,
   DefaultUnsetOrNull,
   OptOn,
+  OptUnset,
+  nodeEnd,
+  nodePos,
   walk,
 } from "sh-ast";
 import type { DblQuoted, Node, ParamExp, Word } from "sh-ast";
@@ -22,6 +25,7 @@ import {
   hasUnquotedBracketExpression,
   hasUnsupportedWordSyntax,
   isProtectedDeclarationAssignment,
+  measuredPosition,
   mkshDeclarationMaySplit,
   resolveObservedWord,
   resolvePart,
@@ -107,21 +111,6 @@ interface Observation {
   mkshEquals: boolean;
   /** mksh's NUL handling can discard text following an ANSI-C quote. */
   truncatesWord: boolean;
-}
-
-/** Starts an observation for a word or quoted fragment under the given options. */
-function startObservation(options: DescribeWordOptions): Observation {
-  return {
-    options,
-    features: new Set(),
-    quoted: false,
-    generatedGlob: false,
-    missing: false,
-    opaqueBraceOperand: false,
-    zshParameter: false,
-    mkshEquals: false,
-    truncatesWord: false,
-  };
 }
 
 /** Builds a fragment with fixed literal text, optionally retained even when empty. */
@@ -494,21 +483,83 @@ function summarize(
   return merged;
 }
 
-/** A double quote can still contain a list expansion, such as "$@". */
+/** Accepts only a contiguous short or braced identifier without expansion modifiers. */
+function plainNamedParameter(part: ParamExp): boolean {
+  const name = part.Param;
+  return (
+    name !== null &&
+    typeof name.Value === "string" &&
+    /^[A-Za-z_][A-Za-z_0-9]*$/u.test(name.Value) &&
+    measuredPosition(name.ValuePos) &&
+    measuredPosition(name.ValueEnd) &&
+    name.ValuePos.Offset === part.Dollar.Offset + (part.Short ? 1 : 2) &&
+    name.ValueEnd.Offset === name.ValuePos.Offset + name.Value.length &&
+    (part.Short ||
+      (measuredPosition(part.Rbrace) &&
+        part.Rbrace.Offset === name.ValueEnd.Offset)) &&
+    part.Exp === null &&
+    part.Flags === null &&
+    part.Index === null &&
+    part.Modifiers === null &&
+    part.Names === 0 &&
+    part.NestedParam === null &&
+    part.Repl === null &&
+    part.Slice === null &&
+    part.GlobSubst === OptUnset &&
+    part.RcExpand === OptUnset &&
+    part.Split === OptUnset &&
+    !part.Excl &&
+    !part.IsSet &&
+    !part.Length &&
+    !part.Width
+  );
+}
+
+const utf8 = new TextEncoder();
+
+/** Proves the field boundary from a restricted set of directly quoted parts. */
 function quotedValueIsScalar(
   quote: DblQuoted,
-  dialect: ResolveWordOptions["dialect"],
+  allowNamedParameters: boolean,
 ): boolean {
-  // Without a dialect, account for both Bash translation and Zsh operators.
-  const dialects =
-    dialect === undefined ? (["bash", "zsh"] as const) : [dialect];
-  return dialects.every((candidate) => {
-    const observation = startObservation({ dialect: candidate });
-    const fragment = summarize(quote, "dblquoted", observation);
-    return (
-      !fragment.many && !observation.missing && !observation.opaqueBraceOperand
-    );
-  });
+  if (
+    quote.Dollar ||
+    !measuredPosition(quote.Left) ||
+    !measuredPosition(quote.Right)
+  )
+    return false;
+  let offset = quote.Left.Offset + 1;
+  for (const part of quote.Parts ?? []) {
+    if (part === null || part.Type === "TypedNil") return false;
+    const start = nodePos(part);
+    const end = nodeEnd(part);
+    // The parser can omit continuations from literal payloads or between parts.
+    if (
+      !measuredPosition(start) ||
+      !measuredPosition(end) ||
+      start.Offset !== offset
+    )
+      return false;
+    switch (part.Type) {
+      case "Lit":
+        if (
+          typeof part.Value !== "string" ||
+          part.Value.includes("\\") ||
+          end.Offset - start.Offset !== utf8.encode(part.Value).length
+        )
+          return false;
+        break;
+      case "ParamExp":
+        if (!allowNamedParameters || !plainNamedParameter(part)) return false;
+        break;
+      case "CmdSubst":
+        break;
+      default:
+        return false;
+    }
+    offset = end.Offset;
+  }
+  return offset === quote.Right.Offset;
 }
 
 /**
@@ -520,14 +571,15 @@ function quotedValueIsScalar(
  */
 export function singleFieldAssignmentPrefix(
   word: Node | null | undefined,
-  dialect?: ResolveWordOptions["dialect"],
+  dialect: ResolveWordOptions["dialect"],
+  allowNamedParameters: boolean,
 ): string | undefined {
   if (word?.Type !== "Word" || word.Parts?.includes(null)) return undefined;
   const parts = nodeArray(word.Parts);
   const prefix = scalarAssignmentPrefix(parts[0]);
   if (
     prefix === undefined ||
-    (dialect !== undefined && hasUnsupportedWordSyntax(word, parts, dialect)) ||
+    hasUnsupportedWordSyntax(word, parts, dialect ?? "zsh") ||
     observeBraces(word, dialect !== "posix", dialect) !== false ||
     hasUnquotedBracketExpression(parts)
   ) {
@@ -543,15 +595,13 @@ export function singleFieldAssignmentPrefix(
         return undefined;
       continue;
     }
+    if (part.Type === "DblQuoted") {
+      if (!quotedValueIsScalar(part, allowNamedParameters)) return undefined;
+      continue;
+    }
     const result = resolvePart(part, "unquoted", true, dialect);
     if (result.ok) continue;
     if (part.Type === "SglQuoted" && part.Dollar && result.reason === "locale")
-      continue;
-    if (
-      part.Type === "DblQuoted" &&
-      result.reason === "expansion" &&
-      quotedValueIsScalar(part, dialect)
-    )
       continue;
     return undefined;
   }
@@ -637,9 +687,12 @@ function missingWordFacts(): WordFacts {
  * suppressed filename or brace expansion. Environment, variable values
  * (including array values) and message catalogs are arbitrary. Variables have
  * no nameref, array-slice, or other attributes that change how a quoted scalar
- * expands. {@link resolveArgv0} uses this same assumption for quoted wrapper
- * assignments. Builtin recognition assumes names such as command, builtin, export, readonly and
- * local refer to the shell's own utilities, with alias and function shadowing
+ * expands. For quoted wrapper assignments, {@link resolveArgv0} uses nameref
+ * evidence from the original site returned by {@link enumerateCommands}.
+ * It assumes none are introduced outside the analyzed tree, including in
+ * sourced files.
+ * Builtin recognition assumes names such as command, builtin, export, readonly
+ * and local refer to the shell's own utilities, with alias and function shadowing
  * outside the model. Other non-default options and caller-built or mutated
  * syntax are outside the guarantee. Unbounded cases retain no literal edge
  * guarantees.
@@ -679,9 +732,19 @@ export function describeWord(
     parts,
     options,
   );
-  const observation = startObservation(
-    declarationAssignment ? { ...options, filenameGeneration: false } : options,
-  );
+  const observation: Observation = {
+    options: declarationAssignment
+      ? { ...options, filenameGeneration: false }
+      : options,
+    features: new Set(),
+    quoted: false,
+    generatedGlob: false,
+    missing: false,
+    opaqueBraceOperand: false,
+    zshParameter: false,
+    mkshEquals: false,
+    truncatesWord: false,
+  };
   const fragment = summarize(
     word,
     options.context === undefined ? "unknown" : "unquoted",
@@ -830,6 +893,24 @@ function declarationOperands(
   return declarationUtilities[dialect].has(utility)
     ? { first: index + 1, certain: modifiedFrom === Infinity, modifiedFrom }
     : ordinary();
+}
+
+/** The declaration builtins whose options can enable a nameref. @internal */
+export function isNamerefDeclarationUtility(name: unknown): boolean {
+  return name === "declare" || name === "typeset" || name === "local";
+}
+
+/** Finds declaration operands when the parser represents the builtin as a call. @internal */
+export function namerefCallOptionWords(
+  args: readonly (Word | null)[],
+): readonly (Word | null)[] {
+  const options = { dialect: "bash", context: "command-argument" } as const;
+  const { first, certain } = declarationOperands(args, options);
+  const utility = certain ? args[first - 1] : undefined;
+  const resolved = utility && resolveWord(utility, options);
+  return resolved?.static && isNamerefDeclarationUtility(resolved.text)
+    ? args.slice(first)
+    : [];
 }
 
 /** Keeps only the literal prefix or suffix shared by both expansion outcomes. */

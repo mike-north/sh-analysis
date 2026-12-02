@@ -14,7 +14,7 @@ import type {
   ResolveArgv0Options,
   WrapperSpec,
 } from "../../src/index.js";
-import { LangZsh, parseSync } from "sh-ast";
+import { LangMirBSDKorn, LangZsh, parseSync } from "sh-ast";
 import { ShAnalyzeInvalidWrapperSpecError } from "../../src/index.js";
 
 /** Resolve the sole outer command in a fixture without executing its source. */
@@ -205,8 +205,7 @@ describe("utility assignment operands", () => {
     ['env FOO="$(date)" git push', 2],
     ['sudo FOO="$x" git push', 2],
     ['env -i A=1 FOO="$x" git push', 4],
-    // Bash joins the array indices for a quoted [*] expansion.
-    ['env A="${!a[*]}" git', 2],
+    ['env A="pre${val}$(date)" git', 2],
     [String.raw`env A="$x"\# git`, 2],
   ])("%s finds git after the assignments", (source, index) => {
     const result = resolve(source);
@@ -223,11 +222,71 @@ describe("utility assignment operands", () => {
     expect(result.effective).toEqual({ static: true, text: "true" });
   });
 
-  // Bash, Zsh, dash and mksh pass each escaped brace in one argument.
-  it.each(['env A="${x:-\\{}" true', 'env A="${x:-\\}}" true'])(
-    "%s preserves the operand boundary",
+  // The wrapper proof is limited to plain expansions and unescaped literals.
+  it.each([
+    'env A="${x:-\\{}" true',
+    'env A="${x:-\\}}" true',
+    'env A="${!a[*]}" true',
+    'env A="${x:-default}" true',
+    'env A="${u:-"$""{,@}"}" true',
+    'env A="$x\\$" true',
+    'env A="prefix' + "\\\n" + '$x" true',
+  ])("%s stops outside the supported quoted syntax", (source) => {
+    const result = resolve(source);
+    expect(result.chainIndices).toEqual([0, 1]);
+    expect(result.effective).toEqual({ static: false, reason: "expansion" });
+  });
+
+  it.each([
+    'declare -n r="a[@]"; env A="$r" true',
+    'typeset -gn r="a[@]"; env A="$r" true',
+    'f() { local -nr r="a[@]"; env A="$r" true; }; f',
+    'builtin declare "-n" r="a[@]"; env A="$r" true',
+    'env A="$r" true; declare -n other="a[@]"',
+  ])(
+    "%s withholds the command when the tree declares a Bash nameref",
     (source) => {
-      const result = resolve(source);
+      const file = parseSync(`a=(q /usr/bin/printf); ${source}`);
+      for (const options of [undefined, { dialect: "bash" }] as const) {
+        const site = enumerateCommands(file, options).commands.find(
+          ({ argv0 }) => argv0.static && argv0.text === "env",
+        );
+        if (!site) throw new Error("fixture must contain env");
+        const result = resolveArgv0(site);
+        expect(result.chainIndices).toEqual([0, 1]);
+        expect(result.effective).toEqual({
+          static: false,
+          reason: "expansion",
+        });
+      }
+    },
+  );
+
+  it("withholds a parameter when the mksh tree declares a nameref", () => {
+    const file = parseSync('typeset -n r=x; env A="$r" true', {
+      Variant: LangMirBSDKorn,
+    });
+    const [site] = enumerateCommands(file, { dialect: "mksh" }).commands;
+    const result = resolveArgv0(site);
+    expect(result.chainIndices).toEqual([0, 1]);
+    expect(result.effective.static).toBe(false);
+  });
+
+  it("still accepts quoted command substitution in a tree with a nameref", () => {
+    const file = parseSync('declare -n r="a[@]"; env A="$(date)" true');
+    const [site] = enumerateCommands(file).commands;
+    const result = resolveArgv0(site);
+    expect(result.chainIndices).toEqual([0, 2]);
+    expect(result.effective).toEqual({ static: true, text: "true" });
+  });
+
+  it.each(["declare +n r", "declare -- r=-n", "declare -x r=-n"])(
+    "%s has no nameref-enabling option",
+    (declaration) => {
+      const [site] = enumerateCommands(
+        parseSync(`${declaration}; env A="$r" true`),
+      ).commands;
+      const result = resolveArgv0(site);
       expect(result.chainIndices).toEqual([0, 2]);
       expect(result.effective).toEqual({ static: true, text: "true" });
     },
@@ -256,7 +315,12 @@ describe("utility assignment operands", () => {
   });
 
   // Native Zsh can split ${=val} or match multiple paths with a numeric glob.
-  it.each(['FOO="${=val}"', 'FOO="$val"<1-2>'])(
+  it.each([
+    'FOO="${=val}"',
+    'FOO="$val"<1-2>',
+    'FOO="${u:' + "\\\n" + '-$@}"',
+    'FOO="${u:-$' + "\\\n" + '@}"',
+  ])(
     "stops at a Zsh operand that can produce multiple fields (%s)",
     (operand) => {
       const file = parseSync(`env ${operand} git push`, { Variant: LangZsh });

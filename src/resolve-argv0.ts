@@ -10,6 +10,7 @@ import {
 } from "./describe-word.js";
 import { deepFreeze } from "./deep-freeze.js";
 import { nodeArray } from "./node-helpers.js";
+import { siteHasNamerefDeclaration } from "./enumerate-commands.js";
 import type { CommandSite } from "./enumerate-commands.js";
 import type { ResolveWordOptions, WordResolution } from "./resolve-word.js";
 
@@ -961,6 +962,10 @@ function advancePastWrapperOperands(
   let positionalSeen = 0;
   let optionsEnded = false;
   const assignmentGrammar = spec.assignmentOperands;
+  const allowNamedParameters =
+    dialect === "zsh" ||
+    dialect === "posix" ||
+    !siteHasNamerefDeclaration(site);
   const requiredPositional = spec.positionalOperandsBeforeCommand ?? 0;
   while (index < argv.length) {
     // `index < argv.length` just checked above, so this is a real element.
@@ -975,6 +980,7 @@ function advancePastWrapperOperands(
         ? singleFieldAssignmentPrefix(
             site.node.Args?.[originalIndex(index)],
             dialect,
+            allowNamedParameters,
           )
         : undefined;
     if (text === undefined) {
@@ -1492,10 +1498,13 @@ function validateInterpreterSpec(
  * command) or add their own (e.g. a project's `with-retry` helper) and
  * both directions are followed identically to any built-in entry.
  *
- * Wrappers can skip an assignment with a fixed scalar prefix when its syntax
- * guarantees one field under the variable assumptions of {@link describeWord},
- * even though its value is uncertain. Otherwise, four
- * distinct cases all stop the chain immediately at that word rather than
+ * Wrappers can skip an assignment with a fixed scalar prefix and a quoted
+ * value consisting of unescaped literal text, plain named parameters, or
+ * command substitutions. In dialects with namerefs, a possible nameref
+ * declaration anywhere in the tree passed to {@link enumerateCommands}
+ * precludes skipping operands with named parameters. This assumes no namerefs
+ * from sourced files or other code outside the analyzed tree. Otherwise,
+ * four distinct cases all stop the chain immediately at that word rather than
  * falling back to any other guess:
  *
  * 1. `argv0` or any wrapper's located word itself resolves `static: false`
