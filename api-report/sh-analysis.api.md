@@ -21,7 +21,7 @@ export interface Argv0Resolution {
 }
 
 // @public
-export type Argv0UnresolvedReason = "unknown-flag" | "embedded-command" | "ambiguous-assignment";
+export type Argv0UnresolvedReason = "unknown-flag" | "embedded-command" | "ambiguous-assignment" | "replacement-string";
 
 // @public
 export interface Argv0UnresolvedWord {
@@ -73,6 +73,43 @@ export interface CommandInventory {
 }
 
 // @public
+export type CommandLaunch = {
+    readonly launcher: string;
+    readonly launcherIndex: number;
+} & ({
+    readonly state: "located";
+    readonly commandIndex: number;
+    readonly endIndex?: number;
+    readonly initialArgv0: Argv0Resolution;
+} | {
+    readonly state: "default";
+    readonly command: string;
+} | {
+    readonly state: "unknown";
+    readonly reason: CommandLaunchUnknownReason;
+    readonly atIndex: number;
+});
+
+// @public
+export type CommandLauncherSpec = {
+    readonly names: readonly string[];
+} & ({
+    readonly kind: "options";
+    readonly noArgFlags?: readonly string[];
+    readonly argFlags?: readonly string[];
+    readonly optionalArgFlags?: readonly string[];
+    readonly stopFlags?: readonly string[];
+    readonly defaultCommand?: string;
+} | {
+    readonly kind: "find";
+    readonly execActions: readonly string[];
+    readonly batchActions?: readonly string[];
+});
+
+// @public
+export type CommandLaunchUnknownReason = "dynamic-word" | "unknown-option" | "missing-operand" | "missing-command" | "missing-terminator" | "multiple-placeholders" | "replacement-string";
+
+// @public
 export interface CommandSite {
     readonly argv: readonly WordResolution[];
     readonly argv0: WordResolution;
@@ -88,6 +125,9 @@ export interface CommandUncertainty {
     readonly node: FlagsArithm;
     readonly reason: "opaque-zsh-subscript";
 }
+
+// @public
+export const DEFAULT_COMMAND_LAUNCHERS: readonly CommandLauncherSpec[];
 
 // @public
 export const DEFAULT_EMBEDDED_COMMAND_INTERPRETERS: readonly EmbeddedCommandInterpreterSpec[];
@@ -132,6 +172,14 @@ export interface ResolveArgv0Options {
     readonly dialect?: NonNullable<ResolveWordOptions["dialect"]>;
     readonly embeddedCommandInterpreters?: readonly EmbeddedCommandInterpreterSpec[];
     readonly transparentWrappers?: readonly WrapperSpec[];
+}
+
+// @public
+export function resolveCommandLaunches(site: CommandSite, options?: ResolveCommandLaunchesOptions): readonly CommandLaunch[];
+
+// @public
+export interface ResolveCommandLaunchesOptions extends ResolveArgv0Options {
+    readonly commandLaunchers?: readonly CommandLauncherSpec[];
 }
 
 // @public

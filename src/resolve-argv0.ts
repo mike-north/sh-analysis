@@ -8,6 +8,7 @@ import {
   commandWordFacts,
   singleFieldAssignmentPrefix,
 } from "./describe-word.js";
+import type { WordFacts } from "./describe-word.js";
 import { deepFreeze } from "./deep-freeze.js";
 import { nodeArray } from "./node-helpers.js";
 import { observedArrayNamerefs } from "./array-namerefs.js";
@@ -642,8 +643,8 @@ export interface ResolveArgv0Options {
  * Why {@link resolveArgv0} couldn't identify a single, definite effective
  * command — distinct from {@link WordResolutionReason}, which is about why
  * one *word*'s text is unknowable at the shell-syntax level (an expansion,
- * a glob, …). `Argv0UnresolvedReason` instead reflects `resolveArgv0`'s own
- * wrapper-table-driven analysis of an otherwise statically-known word:
+ * a glob, …). `Argv0UnresolvedReason` describes uncertainty introduced by
+ * wrapper, interpreter, or launcher semantics:
  *
  * - `'unknown-flag'` — a statically known word shaped like a flag (starts
  *   with `-`, isn't exactly `--`) for the wrapper currently being
@@ -662,6 +663,8 @@ export interface ResolveArgv0Options {
  *   `env =value cmd` (GNU/glibc accepts an empty name; BSD rejects it).
  *   Neither the following command nor the operand itself is guessed as
  *   the effective command.
+ * - `'replacement-string'` — an `xargs` template word needed to follow a
+ *   wrapper chain contains the launcher’s input replacement string.
  *
  * This union may grow in a **minor** release (mirroring
  * `WordResolutionReason`'s and `CommandContext`'s semver policy in
@@ -672,7 +675,10 @@ export interface ResolveArgv0Options {
  * @public
  */
 export type Argv0UnresolvedReason =
-  "unknown-flag" | "embedded-command" | "ambiguous-assignment";
+  | "unknown-flag"
+  | "embedded-command"
+  | "ambiguous-assignment"
+  | "replacement-string";
 
 /**
  * A word position {@link resolveArgv0} could not resolve to either a known
@@ -757,8 +763,8 @@ export interface Argv0Resolution {
    * `FOO=bar rm x`) that were skipped to reach argv0. This is a distinct
    * mechanism from a wrapper's own `VAR=val` *operands* (e.g. `env`'s or
    * `sudo`'s, see {@link WrapperSpec.assignmentOperands}) — always
-   * exactly `CommandSite.node.Assigns`'s length, independent of the
-   * wrapper chain found afterward.
+   * exactly `CommandSite.node.Assigns`'s length for a direct {@link resolveArgv0}
+   * call, independent of the wrapper chain found afterward.
    */
   readonly assignmentsSkipped: number;
 }
@@ -818,6 +824,13 @@ function matchesWholeOrAttachedFlag(
   });
 }
 
+/** The option ending a token and its operand, with the number of argv words consumed. @internal */
+export interface ArgvOptionMatch {
+  readonly flag: string;
+  readonly words: 1 | 2;
+  readonly attached?: string;
+}
+
 /**
  * Recognizes a short-option cluster/attached form for `text` against
  * `spec`'s `noArgFlags`/`argFlags` — the getopt-standard shapes
@@ -833,7 +846,7 @@ function matchesWholeOrAttachedFlag(
  *
  * Scans `text`'s characters left to right; the first character that is
  * neither a recognized `noArgFlags` nor `argFlags` entry (for that single
- * character, as `-X`) fails the whole match (`'no-match'`) — real getopt
+ * character, as `-X`) fails the whole match — real getopt
  * clustering has the same "first bad option char aborts" behavior, and a
  * partially-matched guess would be worse than failing closed. Whole-token
  * exact matches and `--`-prefixed long flags are handled earlier by the
@@ -841,18 +854,20 @@ function matchesWholeOrAttachedFlag(
  * didn't already match `noArgFlags`/`argFlags`/`noArgFlagPattern`/attached
  * long-flag checks directly).
  *
- * Returns `'one'` if the whole `text` token is consumed with no further
- * operand word needed (the final flag was `noArgFlags`, or an `argFlags`
- * character had an attached operand), `'two'` if the next, separate word
- * is the final `argFlags` character's operand, or `'no-match'` if `text`
- * isn't a valid cluster/attached form for `spec` at all.
+ * The last option determines whether the remainder of the token or the next
+ * word is its operand. A cluster of flags without operands consumes one word
+ * and retains the original token. Optional operands consume only attached text.
+ * An unrecognized cluster returns undefined. The caller handles long flags and
+ * end-of-options markers.
+ * @internal
  */
-function matchShortFlagCluster(
+export function matchShortFlagCluster(
   text: string,
-  spec: WrapperSpec,
-): "one" | "two" | "no-match" {
+  spec: Pick<WrapperSpec, "noArgFlags" | "argFlags">,
+  optionalArgFlags?: readonly string[],
+): ArgvOptionMatch | undefined {
   if (!text.startsWith("-") || text.startsWith("--") || text.length < 2) {
-    return "no-match";
+    return undefined;
   }
   const chars = text.slice(1);
   for (let i = 0; i < chars.length; i += 1) {
@@ -860,27 +875,36 @@ function matchShortFlagCluster(
     if (spec.noArgFlags?.includes(flagToken) === true) {
       continue;
     }
-    if (spec.argFlags?.includes(flagToken) === true) {
-      return chars.slice(i + 1).length > 0 ? "one" : "two";
+    const required = spec.argFlags?.includes(flagToken) === true;
+    if (required || optionalArgFlags?.includes(flagToken) === true) {
+      const attached = chars.slice(i + 1);
+      return attached.length > 0
+        ? { flag: flagToken, words: 1, attached }
+        : { flag: flagToken, words: required ? 2 : 1 };
     }
-    return "no-match";
+    return undefined;
   }
   // Every character matched a noArgFlags entry — a pure no-operand
   // cluster (e.g. `-iv`).
-  return "one";
+  return { flag: text, words: 1 };
 }
 
 /**
  * The wrapper entry that recognizes `text`: an exact `names` match, else, for
  * an absolute path only, a non-builtin match on its final path segment (see
  * {@link WrapperSpec.names}). Relative paths and shell builtins never use
- * segment matching; the bare-command early exit avoids all path scanning.
+ * segment matching. Executable-launch ranges consider external wrappers only.
  */
 function findWrapperSpec(
   wrappers: readonly WrapperSpec[],
   text: string,
+  shellInvocation: boolean,
 ): WrapperSpec | undefined {
-  const exact = wrappers.find((spec) => spec.names.includes(text));
+  const exact = wrappers.find(
+    (spec) =>
+      (shellInvocation || spec.shellBuiltin !== true) &&
+      spec.names.includes(text),
+  );
   if (exact !== undefined || !text.startsWith("/")) {
     return exact;
   }
@@ -896,7 +920,7 @@ function findWrapperSpec(
 /** The outcome of {@link advancePastWrapperOperands} scanning `spec`'s own operands forward from a starting index. */
 type AdvanceResult =
   | { readonly kind: "next"; readonly index: number }
-  | { readonly kind: "truncated" }
+  | { readonly kind: "truncated"; readonly index: number }
   | {
       readonly kind: "unresolvable";
       readonly reason: Argv0UnresolvedReason;
@@ -1047,7 +1071,7 @@ function advancePastWrapperOperands(
         // the chain simply ends at the wrapper word already pushed, the
         // same outcome as a genuinely truncated invocation (see
         // `resolveArgv0`'s loop) — nothing more to skip or resolve.
-        return { kind: "truncated" };
+        return { kind: "truncated", index };
       }
       if (spec.noArgFlags?.includes(text) === true) {
         index += 1;
@@ -1069,12 +1093,8 @@ function advancePastWrapperOperands(
         continue;
       }
       const clusterMatch = matchShortFlagCluster(text, spec);
-      if (clusterMatch === "one") {
-        index += 1;
-        continue;
-      }
-      if (clusterMatch === "two") {
-        index += 2;
+      if (clusterMatch !== undefined) {
+        index += clusterMatch.words;
         continue;
       }
       if (text === "-" && spec.loneDashEndsOptions === true) {
@@ -1102,7 +1122,7 @@ function advancePastWrapperOperands(
     }
     return { kind: "next", index };
   }
-  return { kind: "truncated" };
+  return { kind: "truncated", index };
 }
 
 /** The interpreter entry whose name matches `text`'s final path segment, if any. */
@@ -1571,6 +1591,29 @@ export function resolveArgv0(
   site: CommandSite,
   options?: ResolveArgv0Options,
 ): Argv0Resolution {
+  return prepareArgv0Resolution(site, options).resolve();
+}
+
+/**
+ * Shares wrapper assumptions and dialect-aware argument observations across the
+ * outer invocation and its launch ranges. Ranges use filtered argv positions
+ * internally and report provenance in the original site's coordinates.
+ * @internal
+ */
+export function prepareArgv0Resolution(
+  site: CommandSite,
+  options?: ResolveArgv0Options,
+): {
+  readonly argv: readonly WordResolution[];
+  readonly originalIndex: (index: number) => number;
+  readonly factsAt: (index: number) => WordFacts | undefined;
+  readonly isSingleField: (index: number) => boolean;
+  readonly resolve: (
+    start?: number,
+    end?: number,
+    replacementIndex?: number,
+  ) => Argv0Resolution;
+} {
   if (site.argv.length === 0) {
     throw new TypeError(
       "resolveArgv0 expects a CommandSite with at least one argv word",
@@ -1613,10 +1656,10 @@ export function resolveArgv0(
       validateInterpreterSpec(spec, index);
     }
   }
-  const assignmentsSkipped = nodeArray(site.node.Assigns).length;
   const dialect = options?.dialect ?? site.dialect;
   let argv = site.argv;
   let indices: number[] | undefined;
+  let fieldFacts: (WordFacts | undefined)[] | undefined;
   if (dialect !== undefined) {
     const args = site.node.Args ?? [];
     const wordFacts = commandWordFacts(args, {
@@ -1629,25 +1672,72 @@ export function resolveArgv0(
       const facts = observed?.[index] ?? (word ? wordFacts(index) : undefined);
       return facts?.fields.max === 0
         ? []
-        : [{ index, resolution: facts?.resolution ?? resolution }];
+        : [{ index, resolution: facts?.resolution ?? resolution, facts }];
     });
-    if (present.length === 0) {
-      const effective = { static: false, reason: "unsupported" } as const;
-      return {
-        chain: [effective],
-        chainIndices: [0],
-        effective,
-        assignmentsSkipped,
-      };
-    }
     argv = present.map(({ resolution }) => resolution);
     indices = present.map(({ index }) => index);
+    fieldFacts = present.map(({ facts }) => facts);
   }
   const originalIndex = (index: number): number => indices?.[index] ?? index;
+  return {
+    argv,
+    originalIndex,
+    factsAt: (index) => fieldFacts?.[index],
+    isSingleField: (index) => {
+      if (argv.at(index)?.static) return true;
+      const fields = fieldFacts?.[index]?.fields;
+      return fields?.min === 1 && fields.max === 1;
+    },
+    resolve: (start = 0, end = argv.length, replacementIndex) =>
+      resolveArgv0Range(
+        site,
+        end === argv.length ? argv : argv.slice(start, end),
+        end === argv.length ? start : 0,
+        end === argv.length
+          ? originalIndex
+          : (index) => originalIndex(start + index),
+        start === 0,
+        dialect,
+        wrappers,
+        interpreters,
+        replacementIndex === undefined || end === argv.length
+          ? replacementIndex
+          : replacementIndex - start,
+      ),
+  };
+}
+
+/**
+ * Follows only the words belonging to this invocation, keeping their original indices.
+ * Only the outer shell invocation supplies shell assignments and builtin wrappers.
+ */
+function resolveArgv0Range(
+  site: CommandSite,
+  argv: readonly WordResolution[],
+  start: number,
+  originalIndex: (index: number) => number,
+  shellInvocation: boolean,
+  dialect: ResolveArgv0Options["dialect"],
+  wrappers: readonly WrapperSpec[],
+  interpreters: readonly EmbeddedCommandInterpreterSpec[],
+  replacementIndex?: number,
+): Argv0Resolution {
+  const assignmentsSkipped = shellInvocation
+    ? nodeArray(site.node.Assigns).length
+    : 0;
+  if (argv.length === 0) {
+    const effective = { static: false, reason: "unsupported" } as const;
+    return {
+      chain: [effective],
+      chainIndices: [0],
+      effective,
+      assignmentsSkipped,
+    };
+  }
   const chain: Argv0ChainWord[] = [];
   // Provenance is captured at discovery, so repeated text and skipped operands are unambiguous.
   const chainIndices: number[] = [];
-  let index = 0;
+  let index = start;
   while (index < argv.length) {
     // `index < argv.length` just checked above, so this is a real element.
     const word = argv[index];
@@ -1656,7 +1746,7 @@ export function resolveArgv0(
     if (!word.static) {
       break;
     }
-    const spec = findWrapperSpec(wrappers, word.text);
+    const spec = findWrapperSpec(wrappers, word.text, shellInvocation);
     if (spec === undefined) {
       // No selector can occur before the first option word. Ordinary
       // commands, scripts and dynamic first operands need no interpreter
@@ -1688,6 +1778,13 @@ export function resolveArgv0(
       dialect,
       originalIndex,
     );
+    // The first replacement-sensitive word can change this wrapper’s grammar,
+    // even if the template scan consumed it as a required option value.
+    if (replacementIndex !== undefined && replacementIndex <= result.index) {
+      chain.push({ static: false, reason: "replacement-string" });
+      chainIndices.push(originalIndex(replacementIndex));
+      break;
+    }
     if (result.kind === "truncated") {
       break;
     }
