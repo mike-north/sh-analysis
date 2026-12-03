@@ -34,6 +34,16 @@ export type {
   WrapperSpec,
 } from "./resolve-argv0.js";
 export {
+  DEFAULT_COMMAND_LAUNCHERS,
+  resolveCommandLaunches,
+} from "./resolve-command-launches.js";
+export type {
+  CommandLaunch,
+  CommandLauncherSpec,
+  CommandLaunchUnknownReason,
+  ResolveCommandLaunchesOptions,
+} from "./resolve-command-launches.js";
+export {
   ShAnalysisError,
   ShAnalyzeInvalidWrapperSpecError,
   ShAnalyzeMaxDepthError,

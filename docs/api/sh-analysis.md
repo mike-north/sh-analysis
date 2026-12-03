@@ -128,6 +128,17 @@ Known limits: the table models common option spellings, not a full emulation of 
 </td></tr>
 <tr><td>
 
+[resolveCommandLaunches(site, options)](./sh-analysis.resolvecommandlaunches.md)
+
+</td><td>
+
+Observes the command templates of a site's effective argument launcher, in source order. Uses [resolveArgv0()](./sh-analysis.resolveargv0.md) assumptions for both the outer site and the initial words of each launch. Launch templates model executable lookup, which excludes shell builtin wrappers. A site with no recognized effective launcher or no launch action yields an empty list. An undecidable launcher option or clause boundary yields an unknown observation after any earlier located actions.
+
+The default option grammar covers full GNU long option names, short clusters and BSD operand-taking extensions. The find grammar covers GNU/POSIX primary arities. Analysis describes argv boundaries without validating option values, modeling launcher input, or predicting which expression branches execute. The `xargs` model treats a utility word containing a replacement string as input-dependent, since implementations such as BusyBox apply replacement to that word as well as to arguments. It retains possible replacement when batching options have implementation-dependent precedence.
+
+</td></tr>
+<tr><td>
+
 [resolveWord(word, options)](./sh-analysis.resolveword.md)
 
 </td><td>
@@ -237,6 +248,15 @@ Options accepted by [resolveArgv0()](./sh-analysis.resolveargv0.md)<!-- -->.
 </td></tr>
 <tr><td>
 
+[ResolveCommandLaunchesOptions](./sh-analysis.resolvecommandlaunchesoptions.md)
+
+</td><td>
+
+Options for locating launches and following wrappers in their initial words.
+
+</td></tr>
+<tr><td>
+
 [ResolveWordOptions](./sh-analysis.resolvewordoptions.md)
 
 </td><td>
@@ -280,6 +300,15 @@ Description
 
 </th></tr></thead>
 <tbody><tr><td>
+
+[DEFAULT\_COMMAND\_LAUNCHERS](./sh-analysis.default_command_launchers.md)
+
+</td><td>
+
+Frozen launcher grammars for POSIX, GNU findutils and common BSD `xargs` option spellings, and GNU/POSIX `find` execution primaries.
+
+</td></tr>
+<tr><td>
 
 [DEFAULT\_EMBEDDED\_COMMAND\_INTERPRETERS](./sh-analysis.default_embedded_command_interpreters.md)
 
@@ -333,9 +362,9 @@ The result of statically resolving one position in an [Argv0Resolution.chain](./
 
 </td><td>
 
-Why [resolveArgv0()](./sh-analysis.resolveargv0.md) couldn't identify a single, definite effective command — distinct from [WordResolutionReason](./sh-analysis.wordresolutionreason.md)<!-- -->, which is about why one \*word\*'s text is unknowable at the shell-syntax level (an expansion, a glob, …). `Argv0UnresolvedReason` instead reflects `resolveArgv0`<!-- -->'s own wrapper-table-driven analysis of an otherwise statically-known word:
+Why [resolveArgv0()](./sh-analysis.resolveargv0.md) couldn't identify a single, definite effective command — distinct from [WordResolutionReason](./sh-analysis.wordresolutionreason.md)<!-- -->, which is about why one \*word\*'s text is unknowable at the shell-syntax level (an expansion, a glob, …). `Argv0UnresolvedReason` describes uncertainty introduced by wrapper, interpreter, or launcher semantics:
 
-- `'unknown-flag'` — a statically known word shaped like a flag (starts with `-`<!-- -->, isn't exactly `--`<!-- -->) for the wrapper currently being followed, but that doesn't match any flag/operand shape [WrapperSpec](./sh-analysis.wrapperspec.md) recognizes for it. Never guessed through as the wrapped command — see [resolveArgv0()](./sh-analysis.resolveargv0.md)<!-- -->'s doc comment. - `'embedded-command'` — a wrapper flag whose value structurally embeds the real command rather than naming it as a separate word (e.g. `env -S 'rm -rf /'` — see [WrapperSpec.unresolvableFlags](./sh-analysis.wrapperspec.unresolvableflags.md)<!-- -->'s doc comment), or a shell interpreter's `-c` option (`bash -c 'rm x'`<!-- -->, see [EmbeddedCommandInterpreterSpec](./sh-analysis.embeddedcommandinterpreterspec.md)<!-- -->). In both cases the chain's second-to-last element is the wrapper or interpreter word, so its name stays available. - `'ambiguous-assignment'` — a statically known assignment operand whose acceptance differs across supported utility implementations, such as `env =value cmd` (GNU/glibc accepts an empty name; BSD rejects it). Neither the following command nor the operand itself is guessed as the effective command.
+- `'unknown-flag'` — a statically known word shaped like a flag (starts with `-`<!-- -->, isn't exactly `--`<!-- -->) for the wrapper currently being followed, but that doesn't match any flag/operand shape [WrapperSpec](./sh-analysis.wrapperspec.md) recognizes for it. Never guessed through as the wrapped command — see [resolveArgv0()](./sh-analysis.resolveargv0.md)<!-- -->'s doc comment. - `'embedded-command'` — a wrapper flag whose value structurally embeds the real command rather than naming it as a separate word (e.g. `env -S 'rm -rf /'` — see [WrapperSpec.unresolvableFlags](./sh-analysis.wrapperspec.unresolvableflags.md)<!-- -->'s doc comment), or a shell interpreter's `-c` option (`bash -c 'rm x'`<!-- -->, see [EmbeddedCommandInterpreterSpec](./sh-analysis.embeddedcommandinterpreterspec.md)<!-- -->). In both cases the chain's second-to-last element is the wrapper or interpreter word, so its name stays available. - `'ambiguous-assignment'` — a statically known assignment operand whose acceptance differs across supported utility implementations, such as `env =value cmd` (GNU/glibc accepts an empty name; BSD rejects it). Neither the following command nor the operand itself is guessed as the effective command. - `'replacement-string'` — an `xargs` template word needed to follow a wrapper chain contains the launcher’s input replacement string.
 
 This union may grow in a \*\*minor\*\* release (mirroring `WordResolutionReason`<!-- -->'s and `CommandContext`<!-- -->'s semver policy in `resolve-word.ts`<!-- -->/`enumerate-commands.ts`<!-- -->) — a reason this version doesn't yet know about only ever accompanies `static: false`<!-- -->; an exhaustive `switch` should still include a `default` case.
 
@@ -353,6 +382,33 @@ A single frame of the path from the root of the tree down to a [CommandSite](./s
 A `Block` grouping (`{ ...; }`<!-- -->) and a `TimeClause` (`time cmd`<!-- -->) are deliberately transparent — grouping and timing a command doesn't change how it's reached, so no frame is added for either.
 
 A future \*\*minor\*\* release may add a `kind` for a newly modeled construct. Include a `default` case in a `switch` over `.kind` to handle future variants.
+
+</td></tr>
+<tr><td>
+
+[CommandLaunch](./sh-analysis.commandlaunch.md)
+
+</td><td>
+
+A command template selected by a launcher, a default utility, or an uncertain boundary. Every index is zero-based in the original [CommandSite.argv](./sh-analysis.commandsite.argv.md)<!-- -->.
+
+</td></tr>
+<tr><td>
+
+[CommandLauncherSpec](./sh-analysis.commandlauncherspec.md)
+
+</td><td>
+
+Describes where an argument launcher takes its command words from. Names match exact resolved text first, then the basename of an absolute path.
+
+</td></tr>
+<tr><td>
+
+[CommandLaunchUnknownReason](./sh-analysis.commandlaunchunknownreason.md)
+
+</td><td>
+
+Why the observed words could not establish a launch boundary or utility.
 
 </td></tr>
 <tr><td>
