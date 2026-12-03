@@ -245,8 +245,9 @@ for (const site of enumerateCommands(parseSync(script)).commands) {
 Both examples resolve to `gh` through the initial words. `commandIndex` points to the first word
 (`sudo` in the first example). For `find`, `endIndex` points to `;` or `+`, so
 `site.argv.slice(commandIndex, endIndex)` selects the initial words without the terminator.
-The indices refer to the original site. The observation describes the command template before
-the launcher appends arguments or substitutes placeholders.
+The indices refer to the original site. The observation follows external wrappers in the command
+template before the launcher appends arguments or substitutes placeholders. A known command
+position can still have a dynamic `initialArgv0.effective`, as in Bash `xargs -- "$cmd"`.
 
 Bare `xargs` reports `state: 'default'` with `command: 'echo'`. When an expansion or an unmodeled
 option obscures a boundary, the observation reports `state: 'unknown'` with a reason and the

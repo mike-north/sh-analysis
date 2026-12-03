@@ -112,6 +112,63 @@ describe("xargs command launches", () => {
     ).toMatchObject([{ state: "unknown", reason: "dynamic-word", atIndex: 2 }]);
   });
 
+  it("locates the utility after a fixed long option with a dynamic attached operand", () => {
+    // GNU xargs consumes the entire --delimiter=VALUE field as one option.
+    expect(
+      resolveCommandLaunches(
+        site(`xargs --delimiter="$sep" printf '%s\\n'`, "bash"),
+      ),
+    ).toMatchObject([
+      {
+        state: "located",
+        commandIndex: 2,
+        initialArgv0: { effective: { static: true, text: "printf" } },
+      },
+    ]);
+    expect(
+      resolveCommandLaunches(site('xargs --delimiter="$@" printf', "bash")),
+    ).toMatchObject([{ state: "unknown", reason: "dynamic-word", atIndex: 1 }]);
+  });
+
+  it("locates a dynamic one-field utility after the option terminator", () => {
+    // GNU xargs treats the word after -- as the utility regardless of its text.
+    expect(
+      resolveCommandLaunches(site('xargs -- "$cmd"', "bash")),
+    ).toMatchObject([
+      {
+        state: "located",
+        commandIndex: 2,
+        initialArgv0: {
+          chainIndices: [2],
+          effective: { static: false, reason: "expansion" },
+        },
+      },
+    ]);
+    expect(resolveCommandLaunches(site('xargs -- "$@"', "bash"))).toMatchObject(
+      [{ state: "unknown", reason: "dynamic-word", atIndex: 2 }],
+    );
+  });
+
+  it.each([
+    ["command xargs /usr/bin/printf", 1, 2, [2], "/usr/bin/printf"],
+    ["xargs command /usr/bin/printf", 0, 1, [1], "command"],
+    ["xargs env command /usr/bin/printf", 0, 1, [1, 2], "command"],
+    ["find . -maxdepth 0 -exec exec /usr/bin/printf {} \\;", 0, 5, [5], "exec"],
+  ])(
+    "distinguishes the shell invocation from executable lookup in %s",
+    (source, launcherIndex, commandIndex, chainIndices, text) => {
+      // GNU launchers use executable lookup. GNU env does the same after xargs launches it.
+      expect(resolveCommandLaunches(site(source))).toMatchObject([
+        {
+          state: "located",
+          launcherIndex,
+          commandIndex,
+          initialArgv0: { chainIndices, effective: { static: true, text } },
+        },
+      ]);
+    },
+  );
+
   it("resolves the launcher's and the launched utility's wrappers on their own argv", () => {
     const input = site("A=1 env xargs sudo -n gh api");
     expect(resolveArgv0(input).effective).toEqual({
@@ -214,6 +271,87 @@ describe("find command launches", () => {
       },
     ]);
   });
+
+  it("locates both clauses when a dynamic argument cannot be a terminator", () => {
+    // GNU find sees tag:; as one data argument even when label is a semicolon.
+    const source = `find . -maxdepth 0 -exec printf '%s\\n' "tag:$label" \\; -exec echo second \\;`;
+    expect(resolveCommandLaunches(site(source, "bash"))).toMatchObject([
+      { state: "located", commandIndex: 5, endIndex: 8 },
+      { state: "located", commandIndex: 10, endIndex: 12 },
+    ]);
+    expect(
+      resolveCommandLaunches(
+        site('find . -exec printf "$label:tag" \\;', "bash"),
+      ),
+    ).toMatchObject([{ state: "located", commandIndex: 3, endIndex: 5 }]);
+    expect(
+      resolveCommandLaunches(site('find . -exec printf "$arg" \\;', "bash")),
+    ).toMatchObject([{ state: "unknown", reason: "dynamic-word", atIndex: 4 }]);
+  });
+
+  it("accepts the sole batch placeholder in command position", () => {
+    // GNU find runs /usr/bin/true after substituting the starting path for argv0.
+    expect(
+      resolveCommandLaunches(
+        site("find /usr/bin/true -maxdepth 0 -exec '{}' +"),
+      ),
+    ).toMatchObject([
+      {
+        state: "located",
+        commandIndex: 5,
+        endIndex: 6,
+        initialArgv0: { effective: { static: true, text: "{}" } },
+      },
+    ]);
+  });
+
+  it.each(["{}", "tag:{}"])(
+    "reports a duplicate batch placeholder in %s",
+    (placeholder) => {
+      // GNU find rejects a batch with an earlier placeholder, even when embedded in a word.
+      expect(
+        resolveCommandLaunches(
+          site(
+            `find . -maxdepth 0 -exec printf '%s\\n' '${placeholder}' '{}' +`,
+          ),
+        ),
+      ).toEqual([
+        {
+          launcher: "find",
+          launcherIndex: 0,
+          state: "unknown",
+          reason: "multiple-placeholders",
+          atIndex: 8,
+        },
+      ]);
+    },
+  );
+
+  it("preserves uncertainty when a dynamic word can change the batch grammar", () => {
+    // An expansion can supply the standalone {} before +, or an extra placeholder.
+    expect(
+      resolveCommandLaunches(
+        site('find . -exec printf "{$suffix" + \\;', "bash"),
+      ),
+    ).toMatchObject([{ state: "unknown", reason: "dynamic-word", atIndex: 4 }]);
+    expect(
+      resolveCommandLaunches(
+        site('find . -exec printf "tag:$label" {} +', "bash"),
+      ),
+    ).toMatchObject([{ state: "unknown", reason: "dynamic-word", atIndex: 4 }]);
+  });
+
+  it.each(["help", "exec,help"])(
+    "observes no launch when -D %s requests debug help",
+    (debug) => {
+      // GNU find exits after showing the debug flags without evaluating the expression.
+      expect(
+        resolveCommandLaunches(
+          site(`find -D ${debug} . -maxdepth 0 -exec printf 'ran\\n' \\;`),
+        ),
+      ).toEqual([]);
+    },
+  );
 
   it("preserves original launch and wrapper indices when a dialect removes a word", () => {
     // An empty unquoted word in an AST contributes no field in Bash.

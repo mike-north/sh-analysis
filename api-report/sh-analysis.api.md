@@ -107,7 +107,7 @@ export type CommandLauncherSpec = {
 });
 
 // @public
-export type CommandLaunchUnknownReason = "dynamic-word" | "unknown-option" | "missing-operand" | "missing-command" | "missing-terminator";
+export type CommandLaunchUnknownReason = "dynamic-word" | "unknown-option" | "missing-operand" | "missing-command" | "missing-terminator" | "multiple-placeholders";
 
 // @public
 export interface CommandSite {

@@ -877,13 +877,18 @@ export function matchShortFlagCluster(
  * The wrapper entry that recognizes `text`: an exact `names` match, else, for
  * an absolute path only, a non-builtin match on its final path segment (see
  * {@link WrapperSpec.names}). Relative paths and shell builtins never use
- * segment matching; the bare-command early exit avoids all path scanning.
+ * segment matching. Executable-launch ranges consider external wrappers only.
  */
 function findWrapperSpec(
   wrappers: readonly WrapperSpec[],
   text: string,
+  shellInvocation: boolean,
 ): WrapperSpec | undefined {
-  const exact = wrappers.find((spec) => spec.names.includes(text));
+  const exact = wrappers.find(
+    (spec) =>
+      (shellInvocation || spec.shellBuiltin !== true) &&
+      spec.names.includes(text),
+  );
   if (exact !== undefined || !text.startsWith("/")) {
     return exact;
   }
@@ -1576,6 +1581,7 @@ export function prepareArgv0Resolution(
 ): {
   readonly argv: readonly WordResolution[];
   readonly originalIndex: (index: number) => number;
+  readonly factsAt: (index: number) => WordFacts | undefined;
   readonly isSingleField: (index: number) => boolean;
   readonly resolve: (start?: number, end?: number) => Argv0Resolution;
 } {
@@ -1647,6 +1653,7 @@ export function prepareArgv0Resolution(
   return {
     argv,
     originalIndex,
+    factsAt: (index) => fieldFacts?.[index],
     isSingleField: (index) => {
       if (argv.at(index)?.static) return true;
       const fields = fieldFacts?.[index]?.fields;
@@ -1660,7 +1667,7 @@ export function prepareArgv0Resolution(
         end === argv.length
           ? originalIndex
           : (index) => originalIndex(start + index),
-        start === 0 ? nodeArray(site.node.Assigns).length : 0,
+        start === 0,
         dialect,
         wrappers,
         interpreters,
@@ -1668,17 +1675,23 @@ export function prepareArgv0Resolution(
   };
 }
 
-/** Follows only the words belonging to this invocation, keeping their original indices. */
+/**
+ * Follows only the words belonging to this invocation, keeping their original indices.
+ * Only the outer shell invocation supplies shell assignments and builtin wrappers.
+ */
 function resolveArgv0Range(
   site: CommandSite,
   argv: readonly WordResolution[],
   start: number,
   originalIndex: (index: number) => number,
-  assignmentsSkipped: number,
+  shellInvocation: boolean,
   dialect: ResolveArgv0Options["dialect"],
   wrappers: readonly WrapperSpec[],
   interpreters: readonly EmbeddedCommandInterpreterSpec[],
 ): Argv0Resolution {
+  const assignmentsSkipped = shellInvocation
+    ? nodeArray(site.node.Assigns).length
+    : 0;
   if (argv.length === 0) {
     const effective = { static: false, reason: "unsupported" } as const;
     return {
@@ -1700,7 +1713,7 @@ function resolveArgv0Range(
     if (!word.static) {
       break;
     }
-    const spec = findWrapperSpec(wrappers, word.text);
+    const spec = findWrapperSpec(wrappers, word.text, shellInvocation);
     if (spec === undefined) {
       // No selector can occur before the first option word. Ordinary
       // commands, scripts and dynamic first operands need no interpreter

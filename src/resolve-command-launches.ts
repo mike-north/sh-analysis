@@ -6,7 +6,6 @@ import {
 } from "./resolve-argv0.js";
 import type { Argv0Resolution, ResolveArgv0Options } from "./resolve-argv0.js";
 import type { CommandSite } from "./enumerate-commands.js";
-import type { WordResolution } from "./resolve-word.js";
 
 /**
  * Describes where an argument launcher takes its command words from.
@@ -109,7 +108,8 @@ export type CommandLaunchUnknownReason =
   | "unknown-option"
   | "missing-operand"
   | "missing-command"
-  | "missing-terminator";
+  | "missing-terminator"
+  | "multiple-placeholders";
 
 /**
  * A command template selected by a launcher, a default utility, or an uncertain boundary.
@@ -129,7 +129,7 @@ export type CommandLaunch = {
       /** Exclusive end of the initial words. If present, this is the terminator's index. */
       readonly endIndex?: number;
       /**
-       * Wrapper/interpreter resolution over the initial words. Chain indices refer to the
+       * External wrapper and interpreter resolution over the initial words. Chain indices refer to the
        * original site. `assignmentsSkipped` is zero because the launch starts inside
        * argv. Input-driven appended arguments and placeholder substitution are outside
        * this observation, so a template word can differ from the runtime word.
@@ -144,7 +144,7 @@ export type CommandLaunch = {
   | {
       readonly state: "unknown";
       readonly reason: CommandLaunchUnknownReason;
-      /** Dynamic word, unmodeled option, or token that opened an incomplete construct. */
+      /** Word that obscures the grammar, including a duplicate batch placeholder. */
       readonly atIndex: number;
     }
 );
@@ -196,12 +196,25 @@ function matchOption(
   if (spec.argFlags?.includes(text) === true) return "two";
   if (!text.startsWith("--"))
     return matchShortFlagCluster(text, spec, spec.optionalArgFlags);
-  const equals = text.indexOf("=");
-  const name = equals === -1 ? text : text.slice(0, equals);
-  if (spec.optionalArgFlags?.includes(name) === true) return "one";
-  return equals !== -1 && spec.argFlags?.includes(name) === true
+  return spec.optionalArgFlags?.includes(text) === true ||
+    hasAttachedLongOperand(text, spec)
     ? "one"
     : "no-match";
+}
+
+/** A literal option name and equals sign fix the operand boundary even when its value varies. */
+function hasAttachedLongOperand(
+  prefix: string,
+  spec: Extract<CommandLauncherSpec, { kind: "options" }>,
+): boolean {
+  if (!prefix.startsWith("--")) return false;
+  const equals = prefix.indexOf("=");
+  if (equals === -1) return false;
+  const name = prefix.slice(0, equals);
+  return (
+    spec.argFlags?.includes(name) === true ||
+    spec.optionalArgFlags?.includes(name) === true
+  );
 }
 
 /** getopt processing ends at the first utility operand or at `--`. */
@@ -213,7 +226,17 @@ function scanOptions(
   let index = start;
   while (index < args.argv.length) {
     const word = args.argv[index];
-    if (!word.static) return [unknown("dynamic-word", index)];
+    if (!word.static) {
+      const facts = args.factsAt(index);
+      if (
+        !args.isSingleField(index) ||
+        !hasAttachedLongOperand(facts?.knownPrefix ?? "", spec)
+      ) {
+        return [unknown("dynamic-word", index)];
+      }
+      index++;
+      continue;
+    }
     const { text } = word;
     if (text === "--") {
       index++;
@@ -233,7 +256,7 @@ function scanOptions(
   const command = args.argv.at(index);
   if (command !== undefined) {
     return [
-      command.static
+      args.isSingleField(index)
         ? { state: "located", commandIndex: index }
         : unknown("dynamic-word", index),
     ];
@@ -326,26 +349,63 @@ const findBarePrimariesAndOperators = new Set([
   "-xdev",
 ]);
 
-/** Inside an exec primary, only its terminator has a structural role. */
+/** Literal edges can rule out an exact match when an argv word has uncertain text. */
+function couldEqual(args: PreparedArgv, index: number, text: string): boolean {
+  const word = args.argv[index];
+  if (word.static) return word.text === text;
+  const facts = args.factsAt(index);
+  return (
+    text.startsWith(facts?.knownPrefix ?? "") &&
+    text.endsWith(facts?.knownSuffix ?? "")
+  );
+}
+
+/** A semicolon always ends the action. A batch plus requires exactly one placeholder. */
 function findActionBoundary(
-  argv: readonly WordResolution[],
+  args: PreparedArgv,
   actionIndex: number,
   batch: boolean,
 ): LaunchBoundary {
+  const { argv } = args;
   const commandIndex = actionIndex + 1;
-  let followsPlaceholder = false;
+  let sawPlaceholder = false;
+  let duplicatePlaceholder: number | undefined;
+  let dynamicPlaceholder: number | undefined;
   for (let index = commandIndex; index < argv.length; index++) {
     const word = argv[index];
-    if (!word.static) return unknown("dynamic-word", index);
     if (
-      word.text === ";" ||
-      (batch && word.text === "+" && followsPlaceholder)
+      !word.static &&
+      (!args.isSingleField(index) || couldEqual(args, index, ";"))
     ) {
+      return unknown("dynamic-word", index);
+    }
+    if (word.static && word.text === ";") {
       return index === commandIndex
         ? unknown("missing-command", actionIndex)
         : { state: "located", commandIndex, endIndex: index };
     }
-    followsPlaceholder = index > commandIndex && word.text === "{}";
+    if (!batch) continue;
+    if (
+      index > commandIndex &&
+      couldEqual(args, index, "+") &&
+      couldEqual(args, index - 1, "{}")
+    ) {
+      if (!argv[index - 1].static) return unknown("dynamic-word", index - 1);
+      if (!word.static) return unknown("dynamic-word", index);
+      if (duplicatePlaceholder !== undefined)
+        return unknown("multiple-placeholders", duplicatePlaceholder);
+      if (dynamicPlaceholder !== undefined)
+        return unknown("dynamic-word", dynamicPlaceholder);
+      return { state: "located", commandIndex, endIndex: index };
+    }
+    // GNU counts placeholders embedded in arguments too. A dynamic word can
+    // contain one even when its literal edges rule out a standalone {} field.
+    if (!word.static) {
+      dynamicPlaceholder ??= index;
+    } else if (word.text.includes("{}")) {
+      if (sawPlaceholder) duplicatePlaceholder ??= index;
+      sawPlaceholder = true;
+    }
   }
   return unknown(
     commandIndex === argv.length ? "missing-command" : "missing-terminator",
@@ -380,6 +440,9 @@ function scanFind(
       if (text === "-D") {
         const boundary = operandBoundary(args, index, 1);
         if (boundary !== undefined) return [boundary];
+        const debugFlags = argv[index + 1];
+        if (!debugFlags.static) return [unknown("dynamic-word", index + 1)];
+        if (debugFlags.text.split(",").includes("help")) return [];
         index++;
         continue;
       }
@@ -397,7 +460,7 @@ function scanFind(
     }
     const batch = spec.batchActions?.includes(text) === true;
     if (batch || spec.execActions.includes(text)) {
-      const boundary = findActionBoundary(argv, index, batch);
+      const boundary = findActionBoundary(args, index, batch);
       launches.push(boundary);
       if (boundary.state !== "located" || boundary.endIndex === undefined)
         break;
@@ -477,7 +540,8 @@ function validateLaunchers(table: unknown): void {
 /**
  * Observes the command templates of a site's effective argument launcher, in
  * source order. Uses {@link resolveArgv0} assumptions for both the outer site and
- * the initial words of each launch. A site with no recognized effective launcher
+ * the initial words of each launch. Launch templates model executable lookup,
+ * which excludes shell builtin wrappers. A site with no recognized effective launcher
  * or no launch action yields an empty list. An undecidable launcher option or
  * clause boundary yields an unknown observation after any earlier located actions.
  *
@@ -487,6 +551,8 @@ function validateLaunchers(table: unknown): void {
  * modeling launcher input, or predicting which expression branches execute.
  *
  * @throws TypeError for a malformed launcher table or a site with empty argv.
+ * @throws `ShAnalyzeInvalidWrapperSpecError` for a malformed
+ * `transparentWrappers` or `embeddedCommandInterpreters` table.
  * @public
  */
 export function resolveCommandLaunches(

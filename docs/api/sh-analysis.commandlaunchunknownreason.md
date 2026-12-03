@@ -14,5 +14,6 @@ export type CommandLaunchUnknownReason =
   | "unknown-option"
   | "missing-operand"
   | "missing-command"
-  | "missing-terminator";
+  | "missing-terminator"
+  | "multiple-placeholders";
 ```
