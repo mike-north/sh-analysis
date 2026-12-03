@@ -85,6 +85,45 @@ describe("xargs command launches", () => {
     },
   );
 
+  // GNU --max-lines takes an optional attached value. POSIX -L requires a value.
+  it.each([
+    ["xargs --max-lines /usr/bin/printf 'GNU\\n'", 2],
+    ["xargs --max-lines=2 /usr/bin/printf 'GNU\\n'", 2],
+    ["xargs -L 2 /usr/bin/printf 'GNU\\n'", 3],
+    ["xargs -L2 /usr/bin/printf 'GNU\\n'", 2],
+  ])(
+    "locates the utility after the line limit in %s",
+    (source, commandIndex) => {
+      expect(resolveCommandLaunches(site(source))).toMatchObject([
+        {
+          state: "located",
+          commandIndex,
+          initialArgv0: {
+            effective: { static: true, text: "/usr/bin/printf" },
+          },
+        },
+      ]);
+    },
+  );
+
+  it("uses the default utility with bare --max-lines", () => {
+    expect(resolveCommandLaunches(site("xargs --max-lines"))).toMatchObject([
+      { state: "default", command: "echo" },
+    ]);
+  });
+
+  it("recognizes --help following bare --max-lines", () => {
+    expect(resolveCommandLaunches(site("xargs --max-lines --help"))).toEqual(
+      [],
+    );
+  });
+
+  it("requires an operand for -L", () => {
+    expect(resolveCommandLaunches(site("xargs -L"))).toMatchObject([
+      { state: "unknown", reason: "missing-operand", atIndex: 1 },
+    ]);
+  });
+
   it.each([
     ['xargs "$opts" gh', "dynamic-word", 1],
     ['xargs -- "$cmd"', "dynamic-word", 2],
