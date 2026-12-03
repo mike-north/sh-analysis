@@ -222,14 +222,25 @@ describe("utility assignment operands", () => {
     expect(result.effective).toEqual({ static: true, text: "true" });
   });
 
-  // The wrapper proof is limited to plain expansions and unescaped literals.
+  it.each([
+    String.raw`env A=~/"\$" true`,
+    String.raw`env A="$(printf x)\$" true`,
+    String.raw`env A="$x\$" true`,
+  ])(
+    "%s preserves a quoted literal dollar in the assignment field",
+    (source) => {
+      const result = resolve(source);
+      expect(result.chainIndices).toEqual([0, 2]);
+      expect(result.effective).toEqual({ static: true, text: "true" });
+    },
+  );
+
+  // The wrapper proof is limited to a subset of quoted shell syntax.
   it.each([
     'env A="${x:-\\{}" true',
     'env A="${x:-\\}}" true',
     'env A="${!a[*]}" true',
-    'env A="${x:-default}" true',
     'env A="${u:-"$""{,@}"}" true',
-    'env A="$x\\$" true',
     'env A="prefix' + "\\\n" + '$x" true',
   ])("%s stops outside the supported quoted syntax", (source) => {
     const result = resolve(source);
@@ -237,39 +248,49 @@ describe("utility assignment operands", () => {
     expect(result.effective).toEqual({ static: false, reason: "expansion" });
   });
 
+  it("keeps a quoted parameter default conservatively unresolved", () => {
+    const result = resolve('env A="${x:-default}" true');
+    expect(result.chainIndices).toEqual([0, 1]);
+    expect(result.effective).toEqual({ static: false, reason: "expansion" });
+  });
+
+  it("keeps a quoted multiline substitution conservative without a dialect", () => {
+    const result = resolve('env A="$(\n\nprintf x)" true');
+    expect(result.chainIndices).toEqual([0, 1]);
+    expect(result.effective).toEqual({ static: false, reason: "expansion" });
+  });
+
+  // These fixtures exercise the analyzer's field assumption even where Bash
+  // can produce different fields at runtime.
   it.each([
     'declare -n r="a[@]"; env A="$r" true',
     'typeset -gn r="a[@]"; env A="$r" true',
     'f() { local -nr r="a[@]"; env A="$r" true; }; f',
     'builtin declare "-n" r="a[@]"; env A="$r" true',
+    'd=declare; "$d" -n r="a[@]"; env A="$r" true',
     'env A="$r" true; declare -n other="a[@]"',
-  ])(
-    "%s withholds the command when the tree declares a Bash nameref",
-    (source) => {
-      const file = parseSync(`a=(q /usr/bin/printf); ${source}`);
-      for (const options of [undefined, { dialect: "bash" }] as const) {
-        const site = enumerateCommands(file, options).commands.find(
-          ({ argv0 }) => argv0.static && argv0.text === "env",
-        );
-        if (!site) throw new Error("fixture must contain env");
-        const result = resolveArgv0(site);
-        expect(result.chainIndices).toEqual([0, 1]);
-        expect(result.effective).toEqual({
-          static: false,
-          reason: "expansion",
-        });
-      }
-    },
-  );
+  ])("%s follows the documented scalar-parameter assumption", (source) => {
+    const file = parseSync(`a=(q /usr/bin/printf); ${source}`);
+    for (const options of [undefined, { dialect: "bash" }] as const) {
+      const site = enumerateCommands(file, options).commands.find(
+        ({ argv0 }) => argv0.static && argv0.text === "env",
+      );
+      if (!site) throw new Error("fixture must contain env");
+      const result = resolveArgv0(site);
+      expect(result.chainIndices).toEqual([0, 2]);
+      expect(result.effective).toEqual({ static: true, text: "true" });
+      expect(resolveArgv0({ ...site })).toEqual(result);
+    }
+  });
 
-  it("withholds a parameter when the mksh tree declares a nameref", () => {
+  it("uses the same scalar-parameter assumption for mksh", () => {
     const file = parseSync('typeset -n r=x; env A="$r" true', {
       Variant: LangMirBSDKorn,
     });
     const [site] = enumerateCommands(file, { dialect: "mksh" }).commands;
     const result = resolveArgv0(site);
-    expect(result.chainIndices).toEqual([0, 1]);
-    expect(result.effective.static).toBe(false);
+    expect(result.chainIndices).toEqual([0, 2]);
+    expect(result.effective).toEqual({ static: true, text: "true" });
   });
 
   it("still accepts quoted command substitution in a tree with a nameref", () => {

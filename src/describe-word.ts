@@ -518,10 +518,7 @@ function plainNamedParameter(part: ParamExp): boolean {
 const utf8 = new TextEncoder();
 
 /** Proves the field boundary from a restricted set of directly quoted parts. */
-function quotedValueIsScalar(
-  quote: DblQuoted,
-  allowNamedParameters: boolean,
-): boolean {
+function quotedValueIsScalar(quote: DblQuoted): boolean {
   if (
     quote.Dollar ||
     !measuredPosition(quote.Left) ||
@@ -542,15 +539,17 @@ function quotedValueIsScalar(
       return false;
     switch (part.Type) {
       case "Lit":
+        // sh-ast keeps the escape in the literal node. A protected dollar
+        // contributes literal text without opening another expansion.
         if (
           typeof part.Value !== "string" ||
-          part.Value.includes("\\") ||
+          part.Value.replaceAll("\\$", "").includes("\\") ||
           end.Offset - start.Offset !== utf8.encode(part.Value).length
         )
           return false;
         break;
       case "ParamExp":
-        if (!allowNamedParameters || !plainNamedParameter(part)) return false;
+        if (!plainNamedParameter(part)) return false;
         break;
       case "CmdSubst":
         break;
@@ -572,7 +571,6 @@ function quotedValueIsScalar(
 export function singleFieldAssignmentPrefix(
   word: Node | null | undefined,
   dialect: ResolveWordOptions["dialect"],
-  allowNamedParameters: boolean,
 ): string | undefined {
   if (word?.Type !== "Word" || word.Parts?.includes(null)) return undefined;
   const parts = nodeArray(word.Parts);
@@ -596,7 +594,7 @@ export function singleFieldAssignmentPrefix(
       continue;
     }
     if (part.Type === "DblQuoted") {
-      if (!quotedValueIsScalar(part, allowNamedParameters)) return undefined;
+      if (!quotedValueIsScalar(part)) return undefined;
       continue;
     }
     const result = resolvePart(part, "unquoted", true, dialect);
@@ -685,12 +683,10 @@ function missingWordFacts(): WordFacts {
  * native Zsh (`zsh -f`, with EXTENDED_GLOB, SH_WORD_SPLIT and GLOB_SUBST off),
  * mksh, or dash. Bash nullglob may be enabled. The caller can indicate
  * suppressed filename or brace expansion. Environment, variable values
- * (including array values) and message catalogs are arbitrary. Variables have
- * no nameref, array-slice, or other attributes that change how a quoted scalar
- * expands. For quoted wrapper assignments, {@link resolveArgv0} uses nameref
- * evidence from the original site returned by {@link enumerateCommands}.
- * It assumes none are introduced outside the analyzed tree, including in
- * sourced files.
+ * (including array values) and message catalogs are arbitrary. A plain named
+ * parameter in double quotes contributes one field under the assumption that
+ * the name is not a nameref to an array. This package does not track namerefs
+ * or other variable attributes that change how a quoted scalar expands.
  * Builtin recognition assumes names such as command, builtin, export, readonly
  * and local refer to the shell's own utilities, with alias and function shadowing
  * outside the model. Other non-default options and caller-built or mutated
@@ -893,24 +889,6 @@ function declarationOperands(
   return declarationUtilities[dialect].has(utility)
     ? { first: index + 1, certain: modifiedFrom === Infinity, modifiedFrom }
     : ordinary();
-}
-
-/** The declaration builtins whose options can enable a nameref. @internal */
-export function isNamerefDeclarationUtility(name: unknown): boolean {
-  return name === "declare" || name === "typeset" || name === "local";
-}
-
-/** Finds declaration operands when the parser represents the builtin as a call. @internal */
-export function namerefCallOptionWords(
-  args: readonly (Word | null)[],
-): readonly (Word | null)[] {
-  const options = { dialect: "bash", context: "command-argument" } as const;
-  const { first, certain } = declarationOperands(args, options);
-  const utility = certain ? args[first - 1] : undefined;
-  const resolved = utility && resolveWord(utility, options);
-  return resolved?.static && isNamerefDeclarationUtility(resolved.text)
-    ? args.slice(first)
-    : [];
 }
 
 /** Keeps only the literal prefix or suffix shared by both expansion outcomes. */

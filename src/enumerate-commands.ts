@@ -5,20 +5,14 @@ import { ShAnalyzeMaxDepthError } from "./errors.js";
 import type {
   BinaryCmd,
   CallExpr,
-  DeclClause,
   GoString,
   FlagsArithm,
   IfClause,
   Node,
   Stmt,
-  Word,
 } from "sh-ast";
 import { isSyntaxNode, nodeArray } from "./node-helpers.js";
-import {
-  commandWordFacts,
-  isNamerefDeclarationUtility,
-  namerefCallOptionWords,
-} from "./describe-word.js";
+import { commandWordFacts } from "./describe-word.js";
 import type { WordFacts } from "./describe-word.js";
 import { resolveWord } from "./resolve-word.js";
 import type { ResolveWordOptions, WordResolution } from "./resolve-word.js";
@@ -155,41 +149,6 @@ export interface EnumerateCommandsOptions {
 /** Carries the selected dialect through nested traversal. */
 interface InventoryTraversal extends CommandInventory {
   readonly dialect: ResolveWordOptions["dialect"];
-  hasNamerefDeclaration: boolean;
-}
-
-/** Carries tree-wide evidence for inventory sites without changing their public data. */
-const sitesWithNamerefDeclarations = new WeakSet<CommandSite>();
-
-/** Whether a declaration in the enumerated tree can enable a nameref. @internal */
-export function siteHasNamerefDeclaration(site: CommandSite): boolean {
-  return sitesWithNamerefDeclarations.has(site);
-}
-
-/** Detects an enabling short option before the first declaration operand. */
-function hasNamerefOption(words: readonly (Word | null)[]): boolean {
-  for (const word of words) {
-    if (word === null) return true;
-    const resolved = resolveWord(word, { context: "command-argument" });
-    if (!resolved.static) return true;
-    const { text } = resolved;
-    if (!/^[-+][A-Za-z]/u.test(text)) return false;
-    if (/^-[A-Za-z]*n/u.test(text)) return true;
-  }
-  return false;
-}
-
-/** Declaration clauses store options as naked, unnamed arguments. */
-function declaresNameref(clause: DeclClause): boolean {
-  const variant = clause.Variant?.Value;
-  if (variant === "nameref") return true;
-  if (!isNamerefDeclarationUtility(variant)) return false;
-  const options: (Word | null)[] = [];
-  for (const arg of clause.Args ?? []) {
-    if (arg?.Name) break;
-    options.push(arg?.Value ?? null);
-  }
-  return hasNamerefOption(options);
 }
 
 /**
@@ -691,7 +650,6 @@ function visitCommand(
       return;
     }
     case "DeclClause":
-      inventory.hasNamerefDeclaration ||= declaresNameref(cmd);
       scanForHiddenCommands(cmd.Args, context, inventory, depth);
       return;
     case "LetClause":
@@ -778,7 +736,6 @@ export function enumerateCommands(
     commands: [],
     uncertainties: [],
     dialect: options?.dialect,
-    hasNamerefDeclaration: false,
   };
   if (root.Type === "File") {
     visitStmtList(nodeArray(root.Stmts), [], inventory, 0);
@@ -787,25 +744,10 @@ export function enumerateCommands(
   } else {
     visitCommand(root, [], inventory, 0);
   }
-  // Builtins reached by `command` or `builtin` can be represented as calls.
-  const hasNamerefDeclaration =
-    inventory.hasNamerefDeclaration ||
-    inventory.commands.some(
-      ({ argv0, node }) =>
-        argv0.static &&
-        (isNamerefDeclarationUtility(argv0.text) ||
-          argv0.text === "command" ||
-          argv0.text === "builtin") &&
-        hasNamerefOption(namerefCallOptionWords(node.Args ?? [])),
-    );
   inventory.commands = inventory.commands
     .map((site) => ({ site, offset: nodePos(site.node).Offset }))
     .sort((a, b) => a.offset - b.offset)
     .map(({ site }) => site);
-  if (hasNamerefDeclaration) {
-    for (const site of inventory.commands)
-      sitesWithNamerefDeclarations.add(site);
-  }
   return {
     commands: inventory.commands,
     uncertainties: inventory.uncertainties,
