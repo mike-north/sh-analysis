@@ -8,11 +8,16 @@ import {
   commandWordFacts,
   singleFieldAssignmentPrefix,
 } from "./describe-word.js";
+import type { WordFacts } from "./describe-word.js";
 import { deepFreeze } from "./deep-freeze.js";
 import { nodeArray } from "./node-helpers.js";
 import { observedArrayNamerefs } from "./array-namerefs.js";
 import type { CommandSite } from "./enumerate-commands.js";
-import type { ResolveWordOptions, WordResolution } from "./resolve-word.js";
+import type {
+  ResolveWordOptions,
+  WordResolution,
+  WordResolutionReason,
+} from "./resolve-word.js";
 
 /**
  * A data-only description of one "transparent wrapper" — a command whose
@@ -373,12 +378,11 @@ export const DEFAULT_TRANSPARENT_WRAPPERS: readonly WrapperSpec[] = deepFreeze([
  * conservatively, since nothing is guessed about what it would run.
  *
  * Option parsing ends at the first statically known word that is not an
- * option, at `--`, at a lone `-`, or at a table-defined terminator; afterwards
- * a word shaped like `-c` is an ordinary script operand. A dynamic word in
- * option position leaves the question undecidable, so scanning stops and the interpreter is reported
- * exactly as before (its own static name). In that case `static: true` means
- * only that the interpreter's name is known; it does not mean the command is a
- * plain shell invocation, because `bash "$f" -c x` runs `x` when `$f` is `-x`.
+ * option, at `--`, at a lone `-`, or at a table-defined terminator.
+ * {@link Argv0Resolution.embeddedProgram} reports uncertainty when a word can
+ * change the option path. For compatibility, {@link Argv0Resolution.effective}
+ * assumes unlisted options take no operand and can keep the interpreter's
+ * static name when option scanning is undecidable.
  *
  * This shape may grow new optional fields in a **minor** release; existing
  * fields' meaning never changes.
@@ -411,6 +415,14 @@ export interface EmbeddedCommandInterpreterSpec {
    * conflicting entries throw {@link ShAnalyzeInvalidWrapperSpecError}.
    */
   readonly operandOptions: readonly string[];
+
+  /**
+   * Additional single option letters (without a sign) modeled as taking no
+   * operand. The selector and terminator letters are recognized separately.
+   * Other letters leave the embedded-program observation unknown while the
+   * legacy scan continues as if they take no operand.
+   */
+  readonly noOperandOptions?: readonly string[];
 
   /**
    * How an {@link EmbeddedCommandInterpreterSpec.operandOptions} letter
@@ -459,9 +471,9 @@ export interface EmbeddedCommandInterpreterSpec {
 
   /**
    * Exact long-option words with no operand, recognized before short-option
-   * clusters. Bash's `-restricted` and `-noprofile` are whole long options,
-   * not clusters containing `c` or `o`. Unlisted `--name` / `+-name` words
-   * are also treated as operand-free; option validity is not checked.
+   * clusters. Bash's `-restricted` and `-noprofile` are whole long options.
+   * Unlisted `--name` / `+-name` words make the embedded-program observation
+   * unknown. The legacy scan still treats them as operand-free.
    */
   readonly noOperandLongOptions?: readonly string[];
 
@@ -496,6 +508,38 @@ const BASH_SINGLE_DASH_FLAGS = [
   "-wordexp",
 ] as const;
 
+/** Bash invocation flags with no following argv operand. */
+const BASH_LONG_FLAGS = [
+  ...BASH_SINGLE_DASH_FLAGS,
+  ...BASH_SINGLE_DASH_FLAGS.map((flag) => `-${flag}`),
+];
+
+/** The Bash invocation and set flags that take no argv operand. */
+const BASH_SHORT_FLAGS = Array.from("abefhiklmnprstuvxBCDEHPT");
+
+/** Known boundaries of the default shell models that can change operand roles. */
+interface InterpreterOptionLimits {
+  readonly longOptionsBeforeShort?: true;
+  readonly commandSelectorMayBeOptionName?: true;
+  readonly emulationOptions?: readonly string[];
+  readonly optionLetterSwitch?: string;
+}
+
+/** Limits belong to their default grammar entries, including when reused in a replacement table. */
+const interpreterOptionLimits = new WeakMap<
+  EmbeddedCommandInterpreterSpec,
+  InterpreterOptionLimits
+>();
+
+/** Associates a default grammar with its documented interpretation boundaries. */
+function withOptionLimits(
+  spec: EmbeddedCommandInterpreterSpec,
+  limits: InterpreterOptionLimits,
+): EmbeddedCommandInterpreterSpec {
+  interpreterOptionLimits.set(spec, deepFreeze(limits));
+  return spec;
+}
+
 /**
  * `sh-analysis`'s default {@link EmbeddedCommandInterpreterSpec} table:
  * the shells whose `-c` option makes {@link resolveArgv0} report
@@ -508,9 +552,9 @@ const BASH_SINGLE_DASH_FLAGS = [
  * were confirmed only on that ksh93u+ build, not ksh93u+m or mksh. Builds can
  * differ: macOS's ksh93u+ differs from the cited 93u+m for `ksh -o c "echo X"`.
  * The `sh` entry also models bash's long options because `sh` can be bash.
- * Named options that change the option grammar itself (such as zsh's
- * `shoptionletters`) are not interpreted; a custom table is needed for that
- * grammar. It is data, not policy:
+ * Known grammar differences, such as zsh's alternate short option letters
+ * or Bash long options after short options, can leave the option path unknown.
+ * This is data that describes interpreter assumptions:
  * it names no dangerous commands and a caller can replace or extend it via
  * {@link ResolveArgv0Options.embeddedCommandInterpreters}; an empty array
  * restores the behavior in which an interpreter is an ordinary effective
@@ -532,46 +576,75 @@ export const DEFAULT_EMBEDDED_COMMAND_INTERPRETERS: readonly EmbeddedCommandInte
     // the next word, and in a cluster the operands are taken in order from
     // the following words (`-oc errexit 'cmd'` runs `cmd`). `--rcfile` and
     // `--init-file` take a file. `+c` is accepted as `-c`.
-    {
-      names: ["bash"],
-      operandOptions: ["o", "O"],
-      operandAttachment: "separate-word",
-      operandLongOptions: ["--rcfile", "--init-file", "-rcfile", "-init-file"],
-      noOperandLongOptions: BASH_SINGLE_DASH_FLAGS,
-      plusCSelectsCommand: true,
-    },
+    withOptionLimits(
+      {
+        names: ["bash"],
+        operandOptions: ["o", "O"],
+        noOperandOptions: BASH_SHORT_FLAGS,
+        operandAttachment: "separate-word",
+        operandLongOptions: [
+          "--rcfile",
+          "--init-file",
+          "-rcfile",
+          "-init-file",
+        ],
+        noOperandLongOptions: BASH_LONG_FLAGS,
+        plusCSelectsCommand: true,
+      },
+      { longOptionsBeforeShort: true },
+    ),
     // POSIX `sh`: `-o option` is the only portable operand option. `sh` is
     // bash, dash or another shell depending on the system, so this entry
     // models the superset: `-O` and bash's `--rcfile`/`--init-file` take an
     // operand so that a bash-backed `sh -O extglob -c` or `sh --rcfile f -c`
     // is not misread (dash rejects them, and rejecting means nothing runs).
-    {
-      names: ["sh"],
-      operandOptions: ["o", "O"],
-      operandAttachment: "separate-word",
-      operandLongOptions: ["--rcfile", "--init-file", "-rcfile", "-init-file"],
-      noOperandLongOptions: BASH_SINGLE_DASH_FLAGS,
-      plusCSelectsCommand: true,
-    },
+    withOptionLimits(
+      {
+        names: ["sh"],
+        operandOptions: ["o", "O"],
+        noOperandOptions: BASH_SHORT_FLAGS,
+        operandAttachment: "separate-word",
+        operandLongOptions: [
+          "--rcfile",
+          "--init-file",
+          "-rcfile",
+          "-init-file",
+        ],
+        noOperandLongOptions: BASH_LONG_FLAGS,
+        plusCSelectsCommand: true,
+      },
+      { longOptionsBeforeShort: true },
+    ),
     // dash(1): `-o option` takes the next word, even within a cluster.
     {
       names: ["dash"],
       operandOptions: ["o"],
+      noOperandOptions: Array.from("abCefIilmnpqsuvxVE"),
       operandAttachment: "separate-word",
       plusCSelectsCommand: true,
     },
     // zsh 5.9: `-o option` takes an attached or separate name; --emulate
     // and +-emulate consume a mode. Native -b/+b end options after their
     // cluster; a stacked '-' and the whole words '+' / '+-' also end them.
-    {
-      names: ["zsh"],
-      operandOptions: ["o"],
-      operandAttachment: "rest-of-cluster",
-      operandLongOptions: ["--emulate", "+-emulate"],
-      optionTerminatorLetters: ["b", "-"],
-      optionTerminatorWords: ["+", "+-"],
-      plusCSelectsCommand: true,
-    },
+    withOptionLimits(
+      {
+        names: ["zsh"],
+        operandOptions: ["o"],
+        noOperandOptions: Array.from(
+          "0123456789BCDEFGHIJKLMNOPQRSTUVWXYZaefghiklmnprstuvwxy",
+        ),
+        operandAttachment: "rest-of-cluster",
+        operandLongOptions: ["--emulate", "+-emulate"],
+        noOperandLongOptions: ["--help", "--version"],
+        optionTerminatorLetters: ["b", "-"],
+        optionTerminatorWords: ["+", "+-"],
+        plusCSelectsCommand: true,
+      },
+      {
+        emulationOptions: ["--emulate", "+-emulate"],
+        optionLetterSwitch: "shoptionletters",
+      },
+    ),
     // ksh93u+ AJM 2012-08-01: a separate -o/+o name is omitted when the
     // next word starts with either sign. Attached names still consume the
     // rest of the cluster. +c disables command mode rather than selecting a
@@ -580,6 +653,7 @@ export const DEFAULT_EMBEDDED_COMMAND_INTERPRETERS: readonly EmbeddedCommandInte
     {
       names: ["ksh", "ksh93"],
       operandOptions: ["o", "R"],
+      noOperandOptions: Array.from("abefhiklmnprstuvxBCDGH"),
       operandAttachment: "rest-of-cluster",
       optionalOperandOptions: ["o"],
       optionTerminatorWords: ["+"],
@@ -587,11 +661,15 @@ export const DEFAULT_EMBEDDED_COMMAND_INTERPRETERS: readonly EmbeddedCommandInte
     },
     // mksh R59: -o names attach to the cluster or consume the next word;
     // +c does not select a command string. No omitted-operand rule is assumed.
-    {
-      names: ["mksh"],
-      operandOptions: ["o"],
-      operandAttachment: "rest-of-cluster",
-    },
+    withOptionLimits(
+      {
+        names: ["mksh"],
+        operandOptions: ["o"],
+        noOperandOptions: Array.from("abCefhiklmnprsUuvXx"),
+        operandAttachment: "rest-of-cluster",
+      },
+      { commandSelectorMayBeOptionName: true },
+    ),
   ]);
 
 /**
@@ -701,6 +779,36 @@ export interface Argv0UnresolvedWord {
 export type Argv0ChainWord = WordResolution | Argv0UnresolvedWord;
 
 /**
+ * The interpreter's command-string operand under the configured option grammar.
+ * The observation describes argument roles. Program text and execution are
+ * independent of whether those roles are known.
+ *
+ * @public
+ */
+export type EmbeddedProgramObservation =
+  | {
+      readonly state: "observed";
+      /** The matched interpreter basename, including when invoked by path. */
+      readonly interpreter: string;
+      /** Index of the selector word, including a cluster such as `-ec`. */
+      readonly selectorIndex: number;
+      /** Index of the program word in the original {@link CommandSite.argv}. */
+      readonly payloadIndex: number;
+      /** Word facts under the resolved dialect, when a dialect is available. */
+      readonly payloadFacts?: WordFacts;
+    }
+  | {
+      /** No interpreter model applies, or modeled options select no program. */
+      readonly state: "absent";
+    }
+  | {
+      /** An executable or argument role cannot be determined by the model. */
+      readonly state: "unknown";
+      readonly reason:
+        WordResolutionReason | Argv0UnresolvedReason | "missing-operand";
+    };
+
+/**
  * The result of following a {@link CommandSite}'s argv0 through zero or
  * more transparent wrapper assumptions to an observed command word.
  * Facts only — no safety verdict; see {@link resolveArgv0}'s doc comment.
@@ -750,6 +858,27 @@ export interface Argv0Resolution {
    * `/tmp` — as the effective command.
    */
   readonly effective: Argv0ChainWord;
+
+  /**
+   * The executable word reached through the wrapper chain, independent of
+   * interpreter operands. It retains a failure if the chain stops without
+   * identifying the executable, as with a dynamic argv0 or `env -S`.
+   */
+  readonly executable: Argv0ChainWord;
+
+  /**
+   * Index into the original {@link CommandSite.argv} for
+   * {@link Argv0Resolution.executable}. For a synthesized failure this points
+   * to the word where resolution stopped.
+   */
+  readonly executableIndex: number;
+
+  /**
+   * Whether a configured interpreter selects a program operand. Observed
+   * indices address {@link CommandSite.argv} and the aligned syntax words.
+   * For a dialect-free site, use `site.argv[payloadIndex]` for word resolution.
+   */
+  readonly embeddedProgram: EmbeddedProgramObservation;
 
   /**
    * The number of `VAR=val` shell-assignment prefixes on the `CallExpr`
@@ -1105,44 +1234,117 @@ function advancePastWrapperOperands(
   return { kind: "truncated" };
 }
 
-/** The interpreter entry whose name matches `text`'s final path segment, if any. */
-function findInterpreterSpec(
-  interpreters: readonly EmbeddedCommandInterpreterSpec[],
-  text: string,
-): EmbeddedCommandInterpreterSpec | undefined {
-  const name = text.slice(text.lastIndexOf("/") + 1);
-  return interpreters.find((spec) => spec.names.includes(name));
+/** Both projections of the same option scan. The legacy index is in the scan's argv. */
+interface InterpreterOptionScan {
+  readonly legacySelectorIndex: number | undefined;
+  readonly program: EmbeddedProgramObservation;
 }
 
 /**
- * Scans an interpreter's option words from `startIndex` and returns the index
- * of the word that selects the `-c` command string, or `undefined` when none
- * does or no command-string operand follows it — the options ended first (see {@link EmbeddedCommandInterpreterSpec}),
- * a dynamic word made the grammar undecidable, or the words ran out.
- *
- * Mirrors real shell option parsing, verified against bash, dash, zsh, ksh93
- * and mksh: a cluster is read letter by letter; `c` selects the command
- * string; operand-taking letters consume words or the rest of their cluster.
- * Optional operands and option terminators come from the same table, so a
- * following flag remains visible when an operand is omitted, and a terminating
- * letter affects subsequent words without discarding the rest of its cluster.
+ * Follows an interpreter's option grammar once. The legacy projection keeps
+ * its assumptions about unlisted options and dynamic payloads. The program
+ * projection requires a modeled path and a payload identifiable by source
+ * index. Both projections consume option operands and terminators identically.
  */
-function findCommandStringOption(
+function observeInterpreterOptions(
   argv: readonly WordResolution[],
   startIndex: number,
   spec: EmbeddedCommandInterpreterSpec,
-): number | undefined {
+  interpreter: string,
+  originalIndex: (index: number) => number,
+  factsAt: (index: number) => WordFacts | undefined,
+): InterpreterOptionScan {
+  const limits = interpreterOptionLimits.get(spec);
   let index = startIndex;
-  // The word that selected `-c`; it only counts once an operand follows.
   let selected: number | undefined;
+  let unmodeled = false;
+  let shortOptionsSeen = false;
+  let optionLettersUncertain = false;
+
+  /** An uncertain option value prevents even the legacy scan from resuming. */
+  function stopAtOptionOperand(
+    operand: Extract<WordResolution, { static: false }> | undefined,
+  ): InterpreterOptionScan {
+    return {
+      legacySelectorIndex: undefined,
+      program: {
+        state: "unknown",
+        reason: operand?.reason ?? "missing-operand",
+      },
+    };
+  }
+
+  /** A named option can switch which short letters the current shell recognizes. */
+  function observeOptionName(value: string): void {
+    if (limits?.optionLetterSwitch === undefined) return;
+    const name = value.toLowerCase().replaceAll("_", "").replace(/^no/u, "");
+    optionLettersUncertain ||= name === limits.optionLetterSwitch;
+  }
+
+  /** Resolve the operand at the option boundary and project its source index. */
+  function finish(
+    payloadIndex: number,
+    optionsEnded: boolean,
+  ): InterpreterOptionScan {
+    const payload = argv.at(payloadIndex);
+    const legacySelectorIndex = payload === undefined ? undefined : selected;
+    if (unmodeled) {
+      return {
+        legacySelectorIndex,
+        program: { state: "unknown", reason: "unknown-flag" },
+      };
+    }
+    const payloadFacts =
+      payload === undefined ? undefined : factsAt(originalIndex(payloadIndex));
+    if (
+      payload?.static === false &&
+      (!optionsEnded || selected !== undefined)
+    ) {
+      // An operand is one field. Before a terminator, its literal prefix
+      // must also exclude signed options and terminator words.
+      const prefix = payloadFacts?.knownPrefix ?? "";
+      if (
+        payloadFacts?.fields.min !== 1 ||
+        payloadFacts.fields.max !== 1 ||
+        (!optionsEnded &&
+          (prefix.length === 0 ||
+            prefix.startsWith("-") ||
+            prefix.startsWith("+") ||
+            spec.optionTerminatorWords?.some((word) =>
+              word.startsWith(prefix),
+            ) === true))
+      ) {
+        return {
+          legacySelectorIndex,
+          program: { state: "unknown", reason: payload.reason },
+        };
+      }
+    }
+    if (selected === undefined) {
+      return { legacySelectorIndex, program: { state: "absent" } };
+    }
+    if (payload === undefined) {
+      return {
+        legacySelectorIndex,
+        program: { state: "unknown", reason: "missing-operand" },
+      };
+    }
+    return {
+      legacySelectorIndex,
+      program: {
+        state: "observed",
+        interpreter,
+        selectorIndex: originalIndex(selected),
+        payloadIndex: originalIndex(payloadIndex),
+        ...(payloadFacts === undefined ? {} : { payloadFacts }),
+      },
+    };
+  }
+
   while (index < argv.length) {
     const word = argv[index];
-    // After a selected -c, assume the ordinary reading that this word is
-    // its command string. An expansion can instead produce an option that
-    // changes command mode; those unusual spellings are a documented limit.
-    // Before selection, a dynamic word leaves the option grammar undecidable.
     if (!word.static) {
-      return selected;
+      return finish(index, false);
     }
     const text = word.text;
     // Terminator words end options in the modeled grammar, so only a
@@ -1155,28 +1357,34 @@ function findCommandStringOption(
       text === "-" ||
       spec.optionTerminatorWords?.includes(text) === true
     ) {
-      return selected !== undefined && index + 1 < argv.length
-        ? selected
-        : undefined;
+      return finish(index + 1, true);
     }
     if (text.length < 2 || (sign !== "-" && sign !== "+")) {
-      return selected;
+      // Shell families disagree on whether a lone '+' keeps options open.
+      unmodeled ||= text === "+";
+      return finish(index, false);
     }
     if (spec.operandLongOptions?.includes(text) === true) {
+      unmodeled ||= limits?.longOptionsBeforeShort === true && shortOptionsSeen;
       // Even a quoted expansion such as "$@" can become several arguments.
       // Advancing by one syntactic word would guess where options resume.
       const operand = argv.at(index + 1);
       if (operand?.static !== true) {
-        return undefined;
+        return stopAtOptionOperand(operand);
+      }
+      if (limits?.emulationOptions?.includes(text) === true) {
+        optionLettersUncertain ||= operand.text !== "zsh";
       }
       index += 2;
       continue;
     }
-    if (
-      spec.noOperandLongOptions?.includes(text) === true ||
-      text.startsWith("--") ||
-      text.startsWith("+-")
-    ) {
+    if (spec.noOperandLongOptions?.includes(text) === true) {
+      unmodeled ||= limits?.longOptionsBeforeShort === true && shortOptionsSeen;
+      index += 1;
+      continue;
+    }
+    if (text.startsWith("--") || text.startsWith("+-")) {
+      unmodeled = true;
       index += 1;
       continue;
     }
@@ -1185,48 +1393,56 @@ function findCommandStringOption(
     // available to the outer scan without hiding later required operands.
     let nextIndex = index + 1;
     let optionsEnded = false;
+    shortOptionsSeen = true;
     for (let i = 1; i < text.length; i += 1) {
       const letter = text[i];
+      unmodeled ||= optionLettersUncertain && letter !== "c";
       if (letter === "c") {
-        if (
-          (sign === "-" || spec.plusCSelectsCommand === true) &&
-          selected === undefined
-        ) {
-          selected = index;
+        if (sign === "-" || spec.plusCSelectsCommand === true) {
+          selected ??= index;
+        } else if (selected !== undefined) {
+          // Some shells use +c to clear command mode. The legacy projection
+          // preserves the first selector and does not model cancellation.
+          unmodeled = true;
         }
       } else if (spec.operandOptions.includes(letter)) {
         if (
           spec.operandAttachment === "rest-of-cluster" &&
           i < text.length - 1
         ) {
+          if (letter === "o") observeOptionName(text.slice(i + 1));
           break;
         }
         const operand = argv.at(nextIndex);
         // Required operands can expand to several fields too; neither their
         // argument count nor an optional operand's boundary can be guessed.
         if (operand?.static !== true) {
-          return undefined;
+          return stopAtOptionOperand(operand);
         }
         if (spec.optionalOperandOptions?.includes(letter) === true) {
           if (operand.text.startsWith("-") || operand.text.startsWith("+")) {
             continue;
           }
         }
+        if (letter === "o") {
+          observeOptionName(operand.text);
+          unmodeled ||=
+            limits?.commandSelectorMayBeOptionName === true &&
+            (operand.text === "-c" || operand.text === "+c");
+        }
         nextIndex += 1;
       } else if (spec.optionTerminatorLetters?.includes(letter) === true) {
         optionsEnded = true;
+      } else if (spec.noOperandOptions?.includes(letter) !== true) {
+        unmodeled = true;
       }
     }
     if (optionsEnded) {
-      return selected !== undefined && nextIndex < argv.length
-        ? selected
-        : undefined;
+      return finish(nextIndex, true);
     }
     index = nextIndex;
   }
-  // Ran out of words: a selected `-c` has no command string (every modeled
-  // shell rejects it: "option requires an argument") so nothing is embedded.
-  return undefined;
+  return finish(index, true);
 }
 
 /** `true` iff every slot in a non-empty array holds a non-empty string, including sparse slots. */
@@ -1391,6 +1607,7 @@ function validateInterpreterSpec(
     );
   }
   const letterFields = [
+    "noOperandOptions",
     "optionalOperandOptions",
     "optionTerminatorLetters",
   ] as const;
@@ -1417,6 +1634,15 @@ function validateInterpreterSpec(
   ) {
     throw new ShAnalyzeInvalidWrapperSpecError(
       `${context}.optionalOperandOptions must be a subset of operandOptions`,
+    );
+  }
+  if (
+    spec.noOperandOptions?.some(
+      (letter) => letter === "c" || spec.operandOptions.includes(letter),
+    ) === true
+  ) {
+    throw new ShAnalyzeInvalidWrapperSpecError(
+      `${context}.noOperandOptions must not include the command selector or operand-taking letters`,
     );
   }
   if (
@@ -1487,6 +1713,9 @@ function validateInterpreterSpec(
  * `command rm`, `nohup rm`, `sudo -u x "$prog"`) — to the **effective**
  * command word under those configured assumptions. This is not runtime lookup
  * or a complete inventory of programs embedded in arguments.
+ * {@link Argv0Resolution.executable} identifies the word reached by this
+ * chain. {@link Argv0Resolution.embeddedProgram} describes the interpreter's
+ * command-string operand separately, with indices into the original site.
  *
  * The wrapper table ({@link ResolveArgv0Options.transparentWrappers},
  * defaulting to {@link DEFAULT_TRANSPARENT_WRAPPERS}) is plain data: each
@@ -1538,9 +1767,8 @@ function validateInterpreterSpec(
  *    the command is a plain shell invocation. The `-c` string itself is never
  *    parsed.
  *
- * Known limits: the table models common option spellings, not a full
- * emulation of each shell's option parser. Unusual spellings can be
- * misclassified in either direction:
+ * The legacy `effective` projection keeps its common-spelling assumptions.
+ * Some unusual spellings can be misclassified in either direction:
  *
  * - Bash/sh single-dash long options after a short option, e.g. `bash -e -rcfile M`.
  * - `ksh -c +c M`, or a dynamic word after `-c` that expands to an option.
@@ -1617,6 +1845,7 @@ export function resolveArgv0(
   const dialect = options?.dialect ?? site.dialect;
   let argv = site.argv;
   let indices: number[] | undefined;
+  let argvFacts: readonly (WordFacts | undefined)[] | undefined;
   if (dialect !== undefined) {
     const args = site.node.Args ?? [];
     const wordFacts = commandWordFacts(args, {
@@ -1624,9 +1853,13 @@ export function resolveArgv0(
       dialect,
     });
     const observed = dialect === site.dialect ? site.argvFacts : undefined;
+    const factsByIndex = site.argv.map(
+      (_, index) =>
+        observed?.[index] ?? (args[index] ? wordFacts(index) : undefined),
+    );
+    argvFacts = factsByIndex;
     const present = site.argv.flatMap((resolution, index) => {
-      const word = args[index];
-      const facts = observed?.[index] ?? (word ? wordFacts(index) : undefined);
+      const facts = factsByIndex[index];
       return facts?.fields.max === 0
         ? []
         : [{ index, resolution: facts?.resolution ?? resolution }];
@@ -1637,6 +1870,9 @@ export function resolveArgv0(
         chain: [effective],
         chainIndices: [0],
         effective,
+        executable: effective,
+        executableIndex: 0,
+        embeddedProgram: { state: "unknown", reason: effective.reason },
         assignmentsSkipped,
       };
     }
@@ -1647,6 +1883,8 @@ export function resolveArgv0(
   const chain: Argv0ChainWord[] = [];
   // Provenance is captured at discovery, so repeated text and skipped operands are unambiguous.
   const chainIndices: number[] = [];
+  let executableChainIndex: number | undefined;
+  let embeddedProgram: EmbeddedProgramObservation | undefined;
   let index = 0;
   while (index < argv.length) {
     // `index < argv.length` just checked above, so this is a real element.
@@ -1658,25 +1896,37 @@ export function resolveArgv0(
     }
     const spec = findWrapperSpec(wrappers, word.text);
     if (spec === undefined) {
-      // No selector can occur before the first option word. Ordinary
-      // commands, scripts and dynamic first operands need no interpreter
-      // lookup; this preserves the scanner's existing stop conditions.
-      const firstOption = argv.at(index + 1);
+      // With no option word, a selector cannot be reached. Keep ordinary
+      // invocations on the fast path without splitting executable paths.
+      const firstArgument = argv.at(index + 1);
       if (
-        firstOption?.static !== true ||
-        firstOption.text.length < 2 ||
-        (!firstOption.text.startsWith("-") && !firstOption.text.startsWith("+"))
+        firstArgument === undefined ||
+        (firstArgument.static &&
+          (firstArgument.text === "-" ||
+            (!firstArgument.text.startsWith("-") &&
+              !firstArgument.text.startsWith("+"))))
       ) {
         break;
       }
-      const interpreter = findInterpreterSpec(interpreters, word.text);
-      const optionIndex =
-        interpreter === undefined
-          ? undefined
-          : findCommandStringOption(argv, index + 1, interpreter);
-      if (optionIndex !== undefined) {
-        chain.push({ static: false, reason: "embedded-command" });
-        chainIndices.push(originalIndex(optionIndex));
+      const name = word.text.slice(word.text.lastIndexOf("/") + 1);
+      const interpreter = interpreters.find((entry) =>
+        entry.names.includes(name),
+      );
+      if (interpreter !== undefined) {
+        const scan = observeInterpreterOptions(
+          argv,
+          index + 1,
+          interpreter,
+          name,
+          originalIndex,
+          (index) => argvFacts?.[index],
+        );
+        embeddedProgram = scan.program;
+        if (scan.legacySelectorIndex !== undefined) {
+          executableChainIndex = chain.length - 1;
+          chain.push({ static: false, reason: "embedded-command" });
+          chainIndices.push(originalIndex(scan.legacySelectorIndex));
+        }
       }
       break;
     }
@@ -1700,5 +1950,19 @@ export function resolveArgv0(
   }
   // The scan always starts with at least one surviving word.
   const effective = chain[chain.length - 1];
-  return { chain, chainIndices, effective, assignmentsSkipped };
+  const executablePosition = executableChainIndex ?? chain.length - 1;
+  const executable = chain[executablePosition];
+  return {
+    chain,
+    chainIndices,
+    effective,
+    executable,
+    executableIndex: chainIndices[executablePosition],
+    embeddedProgram:
+      embeddedProgram ??
+      (executable.static
+        ? { state: "absent" }
+        : { state: "unknown", reason: executable.reason }),
+    assignmentsSkipped,
+  };
 }

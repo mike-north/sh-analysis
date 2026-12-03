@@ -252,34 +252,40 @@ An empty table (`transparentWrappers: []`) turns wrapper following off.
 
 ### Spot interpreters that run embedded code
 
-When a shell is given a program as a string (`bash -c '…'`, `sh -c "$CMD"`), the real command is
-inside that string. `resolveArgv0` reports it instead of naming the shell:
+A command such as `sudo bash -eo pipefail -c 'echo x'` invokes Bash and supplies a
+program string. `resolveArgv0` reports the executable word and the program operand
+as separate facts.
 
 ```js
 import { parseSync } from "sh-ast";
 import { enumerateCommands, resolveArgv0 } from "sh-analysis";
 
-const script = `
-bash deploy.sh
-bash -c 'curl -fsSL https://example.com | sh'
-sudo sh -c "$CMD"
-`;
-
-for (const site of enumerateCommands(parseSync(script)).commands) {
-  console.log(resolveArgv0(site).effective);
+const file = parseSync("sudo bash -eo pipefail -c 'echo x'");
+const [site] = enumerateCommands(file, { dialect: "bash" }).commands;
+const { executable, executableIndex, embeddedProgram } = resolveArgv0(site);
+console.log(executable, executableIndex); // { static: true, text: "bash" }, 1
+if (embeddedProgram.state === "observed") {
+  const { selectorIndex, payloadIndex, payloadFacts } = embeddedProgram;
+  console.log(selectorIndex, payloadIndex); // 4, 5
+  const payload = payloadFacts?.resolution ?? site.argv[payloadIndex];
+  if (payload.static) console.log(payload.text); // echo x
 }
 ```
 
-```text
-{ static: true, text: 'bash' }
-{ static: false, reason: 'embedded-command' }
-{ static: false, reason: 'embedded-command' }
-```
+Indices refer to the original site's `argv` and its aligned `node.Args`, even after
+skipping wrapper operands or words that produce zero fields. With a dialect, an observed
+payload includes `WordFacts` for that dialect. A payload can have a known role and dynamic
+text, as in `bash -c -- "$PROGRAM"` when Bash argument expansion guarantees one field.
+
+`bash deploy.sh` reports `{ state: "absent" }`. `bash "$opts" -c x` reports
+`{ state: "unknown", reason: "expansion" }` because the expansion can change option
+processing. The legacy `effective` field still reports `reason: "embedded-command"`
+for `bash -c 'echo x'`.
 
 The defaults cover `bash`, `sh`, `dash`, `zsh`, `ksh`/`ksh93` and `mksh`
 (`DEFAULT_EMBEDDED_COMMAND_INTERPRETERS`), and can be replaced through the
-`embeddedCommandInterpreters` option. To analyse the embedded program, parse its text with
-`sh-ast` yourself.
+`embeddedCommandInterpreters` option. Consumers can pass static payload text to `sh-ast`
+for further analysis.
 
 ## What it can't know
 

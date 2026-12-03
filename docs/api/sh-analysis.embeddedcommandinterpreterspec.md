@@ -8,7 +8,7 @@ A data-only description of one shell interpreter whose `-c` option makes the nex
 
 Only the option grammar needed to decide \*whether `-c` is an option\* is described: which options consume an operand word (so that `-o c` or `-o pipefail -c` are not misread) and where option parsing ends. Everything else about the interpreter — what its other options mean, whether a given option name is valid — is irrelevant to that decision and unmodeled; an invalid invocation that a real shell would reject is still reported conservatively, since nothing is guessed about what it would run.
 
-Option parsing ends at the first statically known word that is not an option, at `--`<!-- -->, at a lone `-`<!-- -->, or at a table-defined terminator; afterwards a word shaped like `-c` is an ordinary script operand. A dynamic word in option position leaves the question undecidable, so scanning stops and the interpreter is reported exactly as before (its own static name). In that case `static: true` means only that the interpreter's name is known; it does not mean the command is a plain shell invocation, because `bash "$f" -c x` runs `x` when `$f` is `-x`<!-- -->.
+Option parsing ends at the first statically known word that is not an option, at `--`<!-- -->, at a lone `-`<!-- -->, or at a table-defined terminator. [Argv0Resolution.embeddedProgram](./sh-analysis.argv0resolution.embeddedprogram.md) reports uncertainty when a word can change the option path. For compatibility, [Argv0Resolution.effective](./sh-analysis.argv0resolution.effective.md) assumes unlisted options take no operand and can keep the interpreter's static name when option scanning is undecidable.
 
 This shape may grow new optional fields in a \*\*minor\*\* release; existing fields' meaning never changes.
 
@@ -70,7 +70,24 @@ readonly string\[\]
 
 </td><td>
 
-_(Optional)_ Exact long-option words with no operand, recognized before short-option clusters. Bash's `-restricted` and `-noprofile` are whole long options, not clusters containing `c` or `o`<!-- -->. Unlisted `--name` / `+-name` words are also treated as operand-free; option validity is not checked.
+_(Optional)_ Exact long-option words with no operand, recognized before short-option clusters. Bash's `-restricted` and `-noprofile` are whole long options. Unlisted `--name` / `+-name` words make the embedded-program observation unknown. The legacy scan still treats them as operand-free.
+
+</td></tr>
+<tr><td>
+
+[noOperandOptions?](./sh-analysis.embeddedcommandinterpreterspec.nooperandoptions.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+readonly string\[\]
+
+</td><td>
+
+_(Optional)_ Additional single option letters (without a sign) modeled as taking no operand. The selector and terminator letters are recognized separately. Other letters leave the embedded-program observation unknown while the legacy scan continues as if they take no operand.
 
 </td></tr>
 <tr><td>

@@ -18,6 +18,9 @@ export interface Argv0Resolution {
     readonly chain: readonly Argv0ChainWord[];
     readonly chainIndices: readonly number[];
     readonly effective: Argv0ChainWord;
+    readonly embeddedProgram: EmbeddedProgramObservation;
+    readonly executable: Argv0ChainWord;
+    readonly executableIndex: number;
 }
 
 // @public
@@ -107,6 +110,7 @@ export interface DescribeWordOptions extends ResolveWordOptions {
 export interface EmbeddedCommandInterpreterSpec {
     readonly names: readonly string[];
     readonly noOperandLongOptions?: readonly string[];
+    readonly noOperandOptions?: readonly string[];
     readonly operandAttachment: "separate-word" | "rest-of-cluster";
     readonly operandLongOptions?: readonly string[];
     readonly operandOptions: readonly string[];
@@ -115,6 +119,20 @@ export interface EmbeddedCommandInterpreterSpec {
     readonly optionTerminatorWords?: readonly string[];
     readonly plusCSelectsCommand?: boolean;
 }
+
+// @public
+export type EmbeddedProgramObservation = {
+    readonly state: "observed";
+    readonly interpreter: string;
+    readonly selectorIndex: number;
+    readonly payloadIndex: number;
+    readonly payloadFacts?: WordFacts;
+} | {
+    readonly state: "absent";
+} | {
+    readonly state: "unknown";
+    readonly reason: WordResolutionReason | Argv0UnresolvedReason | "missing-operand";
+};
 
 // @public
 export function enumerateCommands(root: Node_2, options?: EnumerateCommandsOptions): CommandInventory;

@@ -178,12 +178,9 @@ boolean shorthand: a table that still supplies the removed
 `skipAssignmentOperands` field is rejected with
 `ShAnalyzeInvalidWrapperSpecError` before any matching, as are malformed tables.
 
-`resolveArgv0`'s `effective` result currently combines two questions: which
-executable word a wrapper chain reaches, and whether that executable runs a
-program embedded in its arguments. See
-[INTERPRETER-OBSERVATIONS-PROPOSAL.md](INTERPRETER-OBSERVATIONS-PROPOSAL.md)
-before extending that model. Static text alone does not establish execution
-completeness.
+`resolveArgv0` reports executable provenance and embedded-program argument
+roles independently. The [interpreter observations design](INTERPRETER-OBSERVATIONS.md)
+defines the option model and the guarantees of each state.
 
 ## Errors
 
