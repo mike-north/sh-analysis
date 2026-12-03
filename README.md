@@ -246,8 +246,9 @@ Both examples resolve to `gh` through the initial words. `commandIndex` points t
 (`sudo` in the first example). For `find`, `endIndex` points to `;` or `+`, so
 `site.argv.slice(commandIndex, endIndex)` selects the initial words without the terminator.
 The indices refer to the original site. The observation follows external wrappers in the command
-template before the launcher appends arguments or substitutes placeholders. A known command
-position can still have a dynamic `initialArgv0.effective`, as in Bash `xargs -- "$cmd"`.
+template. A known command position can still have a dynamic `initialArgv0.effective`, as in Bash
+`xargs -- "$cmd"` or when an `xargs` replacement string appears in a word needed by the wrapper
+chain. A replacement string in the initial utility word yields an unknown launch.
 
 Bare `xargs` reports `state: 'default'` with `command: 'echo'`. When an expansion or an unmodeled
 option obscures a boundary, the observation reports `state: 'unknown'` with a reason and the

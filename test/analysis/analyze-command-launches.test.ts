@@ -125,6 +125,82 @@ describe("xargs command launches", () => {
   });
 
   it.each([
+    ["xargs -I{} {} x", 2],
+    ["xargs -I '{}' {} x", 3],
+    ["xargs -i {} x", 2],
+    ["xargs -ti@@ /usr/bin/@@ x", 2],
+    ["xargs --replace {} x", 2],
+    ["xargs --replace=@ /usr/bin/@ x", 2],
+  ])("reports an input-dependent command in %s", (source, atIndex) => {
+    // BusyBox replaces the utility word too, so its literal spelling is only a template.
+    expect(resolveCommandLaunches(site(source))).toEqual([
+      {
+        launcher: "xargs",
+        launcherIndex: 0,
+        state: "unknown",
+        reason: "replacement-string",
+        atIndex,
+      },
+    ]);
+  });
+
+  it.each([
+    ["xargs -I{} env {} /usr/bin/true", 3],
+    ["xargs -I{} env -u {} /usr/bin/true", 4],
+    ["xargs -I{} env -u{} /usr/bin/true", 3],
+    ["xargs -I{} env NAME={} /usr/bin/true", 3],
+  ])(
+    "stops at the input-dependent wrapper operand in %s",
+    (source, operandIndex) => {
+      // GNU xargs substitutes input into initial arguments before env receives them.
+      expect(resolveCommandLaunches(site(source))).toMatchObject([
+        {
+          state: "located",
+          commandIndex: 2,
+          initialArgv0: {
+            chain: [
+              { static: true, text: "env" },
+              { static: false, reason: "replacement-string" },
+            ],
+            chainIndices: [2, operandIndex],
+            effective: { static: false, reason: "replacement-string" },
+          },
+        },
+      ]);
+    },
+  );
+
+  it("locates a utility whose ordinary arguments contain the replacement string", () => {
+    expect(resolveCommandLaunches(site("xargs -I{} gx pull {}"))).toMatchObject(
+      [
+        {
+          state: "located",
+          commandIndex: 2,
+          initialArgv0: {
+            chainIndices: [2],
+            effective: { static: true, text: "gx" },
+          },
+        },
+      ],
+    );
+  });
+
+  it("uses the last replacement string when xargs receives multiple selectors", () => {
+    expect(
+      resolveCommandLaunches(site("xargs -I{} --replace=@ env @ {}")),
+    ).toMatchObject([
+      {
+        state: "located",
+        commandIndex: 3,
+        initialArgv0: {
+          chainIndices: [3, 4],
+          effective: { static: false, reason: "replacement-string" },
+        },
+      },
+    ]);
+  });
+
+  it.each([
     ['xargs "$opts" gh', "dynamic-word", 1],
     ['xargs -- "$cmd"', "dynamic-word", 2],
     ["xargs -Z gh", "unknown-option", 1],

@@ -4,7 +4,7 @@
 
 ## CommandLaunchUnknownReason type
 
-Why a launcher boundary could not be determined from the observed words.
+Why the observed words could not establish a launch boundary or utility.
 
 **Signature:**
 
@@ -15,5 +15,6 @@ export type CommandLaunchUnknownReason =
   | "missing-operand"
   | "missing-command"
   | "missing-terminator"
-  | "multiple-placeholders";
+  | "multiple-placeholders"
+  | "replacement-string";
 ```

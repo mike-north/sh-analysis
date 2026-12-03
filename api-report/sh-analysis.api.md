@@ -21,7 +21,7 @@ export interface Argv0Resolution {
 }
 
 // @public
-export type Argv0UnresolvedReason = "unknown-flag" | "embedded-command" | "ambiguous-assignment";
+export type Argv0UnresolvedReason = "unknown-flag" | "embedded-command" | "ambiguous-assignment" | "replacement-string";
 
 // @public
 export interface Argv0UnresolvedWord {
@@ -107,7 +107,7 @@ export type CommandLauncherSpec = {
 });
 
 // @public
-export type CommandLaunchUnknownReason = "dynamic-word" | "unknown-option" | "missing-operand" | "missing-command" | "missing-terminator" | "multiple-placeholders";
+export type CommandLaunchUnknownReason = "dynamic-word" | "unknown-option" | "missing-operand" | "missing-command" | "missing-terminator" | "multiple-placeholders" | "replacement-string";
 
 // @public
 export interface CommandSite {

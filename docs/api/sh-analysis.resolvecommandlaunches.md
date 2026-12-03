@@ -6,7 +6,7 @@
 
 Observes the command templates of a site's effective argument launcher, in source order. Uses [resolveArgv0()](./sh-analysis.resolveargv0.md) assumptions for both the outer site and the initial words of each launch. Launch templates model executable lookup, which excludes shell builtin wrappers. A site with no recognized effective launcher or no launch action yields an empty list. An undecidable launcher option or clause boundary yields an unknown observation after any earlier located actions.
 
-The default option grammar covers full GNU long option names, short clusters and BSD operand-taking extensions. The find grammar covers GNU/POSIX primary arities. Analysis describes argv boundaries without validating option values, modeling launcher input, or predicting which expression branches execute.
+The default option grammar covers full GNU long option names, short clusters and BSD operand-taking extensions. The find grammar covers GNU/POSIX primary arities. Analysis describes argv boundaries without validating option values, modeling launcher input, or predicting which expression branches execute. The `xargs` model treats a utility word containing a replacement string as input-dependent, since implementations such as BusyBox apply replacement to that word as well as to arguments. It retains possible replacement when batching options have implementation-dependent precedence.
 
 **Signature:**
 

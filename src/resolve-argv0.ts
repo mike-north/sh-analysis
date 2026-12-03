@@ -640,8 +640,8 @@ export interface ResolveArgv0Options {
  * Why {@link resolveArgv0} couldn't identify a single, definite effective
  * command — distinct from {@link WordResolutionReason}, which is about why
  * one *word*'s text is unknowable at the shell-syntax level (an expansion,
- * a glob, …). `Argv0UnresolvedReason` instead reflects `resolveArgv0`'s own
- * wrapper-table-driven analysis of an otherwise statically-known word:
+ * a glob, …). `Argv0UnresolvedReason` describes uncertainty introduced by
+ * wrapper, interpreter, or launcher semantics:
  *
  * - `'unknown-flag'` — a statically known word shaped like a flag (starts
  *   with `-`, isn't exactly `--`) for the wrapper currently being
@@ -660,6 +660,8 @@ export interface ResolveArgv0Options {
  *   `env =value cmd` (GNU/glibc accepts an empty name; BSD rejects it).
  *   Neither the following command nor the operand itself is guessed as
  *   the effective command.
+ * - `'replacement-string'` — an `xargs` template word needed to follow a
+ *   wrapper chain contains the launcher’s input replacement string.
  *
  * This union may grow in a **minor** release (mirroring
  * `WordResolutionReason`'s and `CommandContext`'s semver policy in
@@ -670,7 +672,10 @@ export interface ResolveArgv0Options {
  * @public
  */
 export type Argv0UnresolvedReason =
-  "unknown-flag" | "embedded-command" | "ambiguous-assignment";
+  | "unknown-flag"
+  | "embedded-command"
+  | "ambiguous-assignment"
+  | "replacement-string";
 
 /**
  * A word position {@link resolveArgv0} could not resolve to either a known
@@ -816,6 +821,13 @@ function matchesWholeOrAttachedFlag(
   });
 }
 
+/** The option ending a token and its operand, with the number of argv words consumed. @internal */
+export interface ArgvOptionMatch {
+  readonly flag: string;
+  readonly words: 1 | 2;
+  readonly attached?: string;
+}
+
 /**
  * Recognizes a short-option cluster/attached form for `text` against
  * `spec`'s `noArgFlags`/`argFlags` — the getopt-standard shapes
@@ -831,7 +843,7 @@ function matchesWholeOrAttachedFlag(
  *
  * Scans `text`'s characters left to right; the first character that is
  * neither a recognized `noArgFlags` nor `argFlags` entry (for that single
- * character, as `-X`) fails the whole match (`'no-match'`) — real getopt
+ * character, as `-X`) fails the whole match — real getopt
  * clustering has the same "first bad option char aborts" behavior, and a
  * partially-matched guess would be worse than failing closed. Whole-token
  * exact matches and `--`-prefixed long flags are handled earlier by the
@@ -839,22 +851,20 @@ function matchesWholeOrAttachedFlag(
  * didn't already match `noArgFlags`/`argFlags`/`noArgFlagPattern`/attached
  * long-flag checks directly).
  *
- * Returns `'one'` if the whole `text` token is consumed with no further
- * operand word needed (the final flag was `noArgFlags`, or an `argFlags`
- * character had an attached operand), `'two'` if the next, separate word
- * is the final `argFlags` character's operand, or `'no-match'` if `text`
- * isn't a valid cluster/attached form for `spec` at all. An optional operand
- * consumes only the remainder of its token, if any. The caller handles
- * long flags and end-of-options markers.
+ * The last option determines whether the remainder of the token or the next
+ * word is its operand. A cluster of flags without operands consumes one word
+ * and retains the original token. Optional operands consume only attached text.
+ * An unrecognized cluster returns undefined. The caller handles long flags and
+ * end-of-options markers.
  * @internal
  */
 export function matchShortFlagCluster(
   text: string,
   spec: Pick<WrapperSpec, "noArgFlags" | "argFlags">,
   optionalArgFlags?: readonly string[],
-): "one" | "two" | "no-match" {
+): ArgvOptionMatch | undefined {
   if (!text.startsWith("-") || text.startsWith("--") || text.length < 2) {
-    return "no-match";
+    return undefined;
   }
   const chars = text.slice(1);
   for (let i = 0; i < chars.length; i += 1) {
@@ -862,15 +872,18 @@ export function matchShortFlagCluster(
     if (spec.noArgFlags?.includes(flagToken) === true) {
       continue;
     }
-    if (spec.argFlags?.includes(flagToken) === true) {
-      return chars.slice(i + 1).length > 0 ? "one" : "two";
+    const required = spec.argFlags?.includes(flagToken) === true;
+    if (required || optionalArgFlags?.includes(flagToken) === true) {
+      const attached = chars.slice(i + 1);
+      return attached.length > 0
+        ? { flag: flagToken, words: 1, attached }
+        : { flag: flagToken, words: required ? 2 : 1 };
     }
-    if (optionalArgFlags?.includes(flagToken) === true) return "one";
-    return "no-match";
+    return undefined;
   }
   // Every character matched a noArgFlags entry — a pure no-operand
   // cluster (e.g. `-iv`).
-  return "one";
+  return { flag: text, words: 1 };
 }
 
 /**
@@ -904,7 +917,7 @@ function findWrapperSpec(
 /** The outcome of {@link advancePastWrapperOperands} scanning `spec`'s own operands forward from a starting index. */
 type AdvanceResult =
   | { readonly kind: "next"; readonly index: number }
-  | { readonly kind: "truncated" }
+  | { readonly kind: "truncated"; readonly index: number }
   | {
       readonly kind: "unresolvable";
       readonly reason: Argv0UnresolvedReason;
@@ -1048,7 +1061,7 @@ function advancePastWrapperOperands(
         // the chain simply ends at the wrapper word already pushed, the
         // same outcome as a genuinely truncated invocation (see
         // `resolveArgv0`'s loop) — nothing more to skip or resolve.
-        return { kind: "truncated" };
+        return { kind: "truncated", index };
       }
       if (spec.noArgFlags?.includes(text) === true) {
         index += 1;
@@ -1070,12 +1083,8 @@ function advancePastWrapperOperands(
         continue;
       }
       const clusterMatch = matchShortFlagCluster(text, spec);
-      if (clusterMatch === "one") {
-        index += 1;
-        continue;
-      }
-      if (clusterMatch === "two") {
-        index += 2;
+      if (clusterMatch !== undefined) {
+        index += clusterMatch.words;
         continue;
       }
       if (text === "-" && spec.loneDashEndsOptions === true) {
@@ -1103,7 +1112,7 @@ function advancePastWrapperOperands(
     }
     return { kind: "next", index };
   }
-  return { kind: "truncated" };
+  return { kind: "truncated", index };
 }
 
 /** The interpreter entry whose name matches `text`'s final path segment, if any. */
@@ -1583,7 +1592,11 @@ export function prepareArgv0Resolution(
   readonly originalIndex: (index: number) => number;
   readonly factsAt: (index: number) => WordFacts | undefined;
   readonly isSingleField: (index: number) => boolean;
-  readonly resolve: (start?: number, end?: number) => Argv0Resolution;
+  readonly resolve: (
+    start?: number,
+    end?: number,
+    replacementIndex?: number,
+  ) => Argv0Resolution;
 } {
   if (site.argv.length === 0) {
     throw new TypeError(
@@ -1659,7 +1672,7 @@ export function prepareArgv0Resolution(
       const fields = fieldFacts?.[index]?.fields;
       return fields?.min === 1 && fields.max === 1;
     },
-    resolve: (start = 0, end = argv.length) =>
+    resolve: (start = 0, end = argv.length, replacementIndex) =>
       resolveArgv0Range(
         site,
         end === argv.length ? argv : argv.slice(start, end),
@@ -1671,6 +1684,9 @@ export function prepareArgv0Resolution(
         dialect,
         wrappers,
         interpreters,
+        replacementIndex === undefined || end === argv.length
+          ? replacementIndex
+          : replacementIndex - start,
       ),
   };
 }
@@ -1688,6 +1704,7 @@ function resolveArgv0Range(
   dialect: ResolveArgv0Options["dialect"],
   wrappers: readonly WrapperSpec[],
   interpreters: readonly EmbeddedCommandInterpreterSpec[],
+  replacementIndex?: number,
 ): Argv0Resolution {
   const assignmentsSkipped = shellInvocation
     ? nodeArray(site.node.Assigns).length
@@ -1745,6 +1762,13 @@ function resolveArgv0Range(
       dialect,
       originalIndex,
     );
+    // The first replacement-sensitive word can change this wrapper’s grammar,
+    // even if the template scan consumed it as a required option value.
+    if (replacementIndex !== undefined && replacementIndex <= result.index) {
+      chain.push({ static: false, reason: "replacement-string" });
+      chainIndices.push(originalIndex(replacementIndex));
+      break;
+    }
     if (result.kind === "truncated") {
       break;
     }

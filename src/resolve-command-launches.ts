@@ -4,7 +4,11 @@ import {
   matchShortFlagCluster,
   prepareArgv0Resolution,
 } from "./resolve-argv0.js";
-import type { Argv0Resolution, ResolveArgv0Options } from "./resolve-argv0.js";
+import type {
+  Argv0Resolution,
+  ArgvOptionMatch,
+  ResolveArgv0Options,
+} from "./resolve-argv0.js";
 import type { CommandSite } from "./enumerate-commands.js";
 
 /**
@@ -102,14 +106,15 @@ export interface ResolveCommandLaunchesOptions extends ResolveArgv0Options {
   readonly commandLaunchers?: readonly CommandLauncherSpec[];
 }
 
-/** Why a launcher boundary could not be determined from the observed words. @public */
+/** Why the observed words could not establish a launch boundary or utility. @public */
 export type CommandLaunchUnknownReason =
   | "dynamic-word"
   | "unknown-option"
   | "missing-operand"
   | "missing-command"
   | "missing-terminator"
-  | "multiple-placeholders";
+  | "multiple-placeholders"
+  | "replacement-string";
 
 /**
  * A command template selected by a launcher, a default utility, or an uncertain boundary.
@@ -131,8 +136,9 @@ export type CommandLaunch = {
       /**
        * External wrapper and interpreter resolution over the initial words. Chain indices refer to the
        * original site. `assignmentsSkipped` is zero because the launch starts inside
-       * argv. Input-driven appended arguments and placeholder substitution are outside
-       * this observation, so a template word can differ from the runtime word.
+       * argv. An `xargs` replacement string can make a word needed by the wrapper
+       * chain non-static. The observation does not resolve substituted text or
+       * appended arguments.
        */
       readonly initialArgv0: Argv0Resolution;
     }
@@ -144,7 +150,7 @@ export type CommandLaunch = {
   | {
       readonly state: "unknown";
       readonly reason: CommandLaunchUnknownReason;
-      /** Word that obscures the grammar, including a duplicate batch placeholder. */
+      /** Word that prevents locating the launch, such as an input-dependent utility. */
       readonly atIndex: number;
     }
 );
@@ -155,6 +161,8 @@ type LaunchBoundary =
       readonly state: "located";
       readonly commandIndex: number;
       readonly endIndex?: number;
+      /** First word after the utility known to contain the input replacement string. */
+      readonly replacementIndex?: number;
     }
   | { readonly state: "default"; readonly command: string }
   | {
@@ -164,6 +172,7 @@ type LaunchBoundary =
     };
 
 type PreparedArgv = ReturnType<typeof prepareArgv0Resolution>;
+type OptionsLauncher = Extract<CommandLauncherSpec, { kind: "options" }>;
 
 /** Identifies a word where the scanner could no longer establish the launch grammar. */
 function unknown(
@@ -190,76 +199,111 @@ function operandBoundary(
 /** Classifies a getopt token after `--` and non-options have been handled. */
 function matchOption(
   text: string,
-  spec: Extract<CommandLauncherSpec, { kind: "options" }>,
-): "one" | "two" | "no-match" {
-  if (spec.noArgFlags?.includes(text) === true) return "one";
-  if (spec.argFlags?.includes(text) === true) return "two";
+  spec: OptionsLauncher,
+): ArgvOptionMatch | undefined {
+  if (spec.noArgFlags?.includes(text) === true) return { flag: text, words: 1 };
+  if (spec.argFlags?.includes(text) === true) return { flag: text, words: 2 };
   if (!text.startsWith("--"))
     return matchShortFlagCluster(text, spec, spec.optionalArgFlags);
-  return spec.optionalArgFlags?.includes(text) === true ||
-    hasAttachedLongOperand(text, spec)
-    ? "one"
-    : "no-match";
+  return spec.optionalArgFlags?.includes(text) === true
+    ? { flag: text, words: 1 }
+    : matchAttachedLongOption(text, spec);
 }
 
 /** A literal option name and equals sign fix the operand boundary even when its value varies. */
-function hasAttachedLongOperand(
-  prefix: string,
-  spec: Extract<CommandLauncherSpec, { kind: "options" }>,
-): boolean {
-  if (!prefix.startsWith("--")) return false;
-  const equals = prefix.indexOf("=");
-  if (equals === -1) return false;
-  const name = prefix.slice(0, equals);
-  return (
-    spec.argFlags?.includes(name) === true ||
-    spec.optionalArgFlags?.includes(name) === true
-  );
+function matchAttachedLongOption(
+  text: string,
+  spec: OptionsLauncher,
+): ArgvOptionMatch | undefined {
+  if (!text.startsWith("--")) return undefined;
+  const equals = text.indexOf("=");
+  if (equals === -1) return undefined;
+  const flag = text.slice(0, equals);
+  return spec.argFlags?.includes(flag) === true ||
+    spec.optionalArgFlags?.includes(flag) === true
+    ? { flag, words: 1, attached: text.slice(equals + 1) }
+    : undefined;
+}
+
+/** A replacement selector supplies either a known marker or its unresolved source index. */
+type ReplacementString =
+  { readonly text: string } | { readonly atIndex: number };
+
+/** Replacement applies to the utility template and to words the wrapper resolver may inspect. */
+function locateOptionsCommand(
+  args: PreparedArgv,
+  commandIndex: number,
+  replacement: ReplacementString | undefined,
+): LaunchBoundary {
+  if (!args.isSingleField(commandIndex))
+    return unknown("dynamic-word", commandIndex);
+  if (replacement === undefined) return { state: "located", commandIndex };
+  if ("atIndex" in replacement)
+    return unknown("replacement-string", replacement.atIndex);
+
+  for (let index = commandIndex; index < args.argv.length; index++) {
+    const word = args.argv[index];
+    const facts = args.factsAt(index);
+    const containsReplacement = word.static
+      ? word.text.includes(replacement.text)
+      : facts?.knownPrefix.includes(replacement.text) === true ||
+        facts?.knownSuffix.includes(replacement.text) === true;
+    if (containsReplacement) {
+      return index === commandIndex
+        ? unknown("replacement-string", index)
+        : { state: "located", commandIndex, replacementIndex: index };
+    }
+  }
+  return { state: "located", commandIndex };
 }
 
 /** getopt processing ends at the first utility operand or at `--`. */
 function scanOptions(
   args: PreparedArgv,
   start: number,
-  spec: Extract<CommandLauncherSpec, { kind: "options" }>,
+  spec: OptionsLauncher,
 ): LaunchBoundary[] {
   let index = start;
+  let replacement: ReplacementString | undefined;
+  const tracksReplacement = spec.names.includes("xargs");
   while (index < args.argv.length) {
     const word = args.argv[index];
-    if (!word.static) {
-      const facts = args.factsAt(index);
-      if (
-        !args.isSingleField(index) ||
-        !hasAttachedLongOperand(facts?.knownPrefix ?? "", spec)
-      ) {
-        return [unknown("dynamic-word", index)];
+    let match: ArgvOptionMatch | undefined;
+    if (word.static) {
+      const { text } = word;
+      if (text === "--") {
+        index++;
+        break;
       }
-      index++;
-      continue;
+      if (text.length < 2 || !text.startsWith("-")) break;
+      if (spec.stopFlags?.includes(text) === true) return [];
+      match = matchOption(text, spec);
+    } else if (args.isSingleField(index)) {
+      match = matchAttachedLongOption(
+        args.factsAt(index)?.knownPrefix ?? "",
+        spec,
+      );
     }
-    const { text } = word;
-    if (text === "--") {
-      index++;
-      break;
-    }
-    if (text.length < 2 || !text.startsWith("-")) break;
-    if (spec.stopFlags?.includes(text) === true) return [];
-    const match = matchOption(text, spec);
-    if (match === "no-match") return [unknown("unknown-option", index)];
-    if (match === "two") {
+    if (match === undefined)
+      return [unknown(word.static ? "unknown-option" : "dynamic-word", index)];
+    if (match.words === 2) {
       const boundary = operandBoundary(args, index, 1);
       if (boundary !== undefined) return [boundary];
-      index++;
     }
-    index++;
+    if (
+      tracksReplacement &&
+      (match.flag === "-I" || match.flag === "-i" || match.flag === "--replace")
+    ) {
+      const atIndex = index + match.words - 1;
+      const operand = args.argv[atIndex];
+      replacement = operand.static
+        ? { text: match.words === 2 ? operand.text : (match.attached ?? "{}") }
+        : { atIndex };
+    }
+    index += match.words;
   }
-  const command = args.argv.at(index);
-  if (command !== undefined) {
-    return [
-      args.isSingleField(index)
-        ? { state: "located", commandIndex: index }
-        : unknown("dynamic-word", index),
-    ];
+  if (index < args.argv.length) {
+    return [locateOptionsCommand(args, index, replacement)];
   }
   return spec.defaultCommand === undefined
     ? []
@@ -549,6 +593,10 @@ function validateLaunchers(table: unknown): void {
  * and BSD operand-taking extensions. The find grammar covers GNU/POSIX primary
  * arities. Analysis describes argv boundaries without validating option values,
  * modeling launcher input, or predicting which expression branches execute.
+ * The `xargs` model treats a utility word containing a replacement string as
+ * input-dependent, since implementations such as BusyBox apply replacement to
+ * that word as well as to arguments. It retains possible replacement when
+ * batching options have implementation-dependent precedence.
  *
  * @throws TypeError for a malformed launcher table or a site with empty argv.
  * @throws `ShAnalyzeInvalidWrapperSpecError` for a malformed
@@ -599,7 +647,11 @@ export function resolveCommandLaunches(
       ...(launch.endIndex === undefined
         ? {}
         : { endIndex: args.originalIndex(launch.endIndex) }),
-      initialArgv0: args.resolve(launch.commandIndex, launch.endIndex),
+      initialArgv0: args.resolve(
+        launch.commandIndex,
+        launch.endIndex,
+        launch.replacementIndex,
+      ),
     };
   });
 }
