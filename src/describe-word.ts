@@ -615,7 +615,7 @@ export function singleFieldAssignmentPrefix(
   const prefix = scalarAssignmentPrefix(parts[0]);
   if (
     prefix === undefined ||
-    hasUnsupportedWordSyntax(word, parts, dialect ?? "zsh") ||
+    hasUnsupportedWordSyntax(word, parts) ||
     observeBraces(word, dialect !== "posix", dialect) !== false ||
     hasUnquotedBracketExpression(parts)
   ) {
@@ -758,7 +758,7 @@ export function describeWord(
     );
   }
   const parts = nodeArray(word.Parts);
-  if (hasUnsupportedWordSyntax(word, parts, options.dialect))
+  if (hasUnsupportedWordSyntax(word, parts))
     return { ...missingWordFacts(), quoted: true };
   const braceExpansion = canExpandBraces(options);
   const braces = word.Parts?.includes(null)

@@ -1,14 +1,6 @@
 /** Resolves faithful upstream word records without evaluating shell expansions. */
 import { nodeEnd, nodePos, walk } from "sh-ast";
-import type {
-  ArithmExp,
-  CmdSubst,
-  DblQuoted,
-  Node,
-  ParamExp,
-  SyntaxPos,
-  Word,
-} from "sh-ast";
+import type { DblQuoted, Node, ParamExp, SyntaxPos, Word } from "sh-ast";
 import { observeBraces } from "./brace-observation.js";
 import { decodeAnsiCString } from "./ansi-c-escapes.js";
 import { decodeDblQuotedLit, decodeUnquotedLit } from "./decode-lit.js";
@@ -757,45 +749,10 @@ function shortParameterStartsAfterContinuation(part: ParamExp): boolean {
   );
 }
 
-/**
- * Zsh joins only one backslash-LF between a dollar and `(`; with two or more it
- * reads `(` as a subshell or function-definition parentheses. sh-ast joins them
- * all (sh-ast#133), so a substitution whose content starts two or more lines
- * after its dollar is withheld in Zsh. Blank lines after `$(` match too; that
- * conservative overlap only withholds a fact.
- */
-function zshContinuedParenthesis(part: CmdSubst | ArithmExp): boolean {
-  if (part.Type === "ArithmExp" && part.Bracket) return false;
-  const left = part.Left;
-  let content: SyntaxPos = part.Right;
-  if (part.Type === "ArithmExp" && part.X) content = nodePos(part.X);
-  if (part.Type === "CmdSubst") {
-    const first = part.Stmts?.find((stmt) => stmt !== null);
-    if (first) content = nodePos(first);
-  }
-  return (
-    measuredPosition(left) &&
-    measuredPosition(content) &&
-    content.Line - left.Line >= 2
-  );
-}
-
 /** Inspect the word's own syntax, including operands under parameter and arithmetic expansions. */
-function hasContinuedDollar(
-  word: Word,
-  dialect?: ResolveWordOptions["dialect"],
-): boolean {
+function hasContinuedDollar(word: Word): boolean {
   let found = false;
   walk(word, (part) => {
-    if (
-      dialect === "zsh" &&
-      !found &&
-      (part?.Type === "CmdSubst" || part?.Type === "ArithmExp") &&
-      zshContinuedParenthesis(part)
-    ) {
-      found = true;
-      return false;
-    }
     // Substitutions own their command bodies. BraceExp is created by SplitBraces,
     // outside the parser-produced tree, and upstream Walk cannot descend into it.
     if (
@@ -829,9 +786,8 @@ function hasContinuedDollar(
 export function hasUnsupportedWordSyntax(
   word: Word,
   parts: readonly Node[],
-  dialect?: ResolveWordOptions["dialect"],
 ): boolean {
-  return hasOmittedQuotedBytes(parts) || hasContinuedDollar(word, dialect);
+  return hasOmittedQuotedBytes(parts) || hasContinuedDollar(word);
 }
 
 /**
@@ -892,10 +848,7 @@ export function resolveObservedWord(
   if (parts.length === 0) {
     return { static: true, text: "" };
   }
-  if (
-    options?.dialect !== undefined &&
-    hasUnsupportedWordSyntax(word, parts, options.dialect)
-  )
+  if (options?.dialect !== undefined && hasUnsupportedWordSyntax(word, parts))
     return { static: false, reason: "unsupported" };
   if (options?.dialect === "zsh" && hasOpaqueZshParameter(parts))
     return { static: false, reason: "unsupported" };

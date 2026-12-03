@@ -273,10 +273,12 @@ describe("utility assignment operands", () => {
     expect(result.effective).toEqual({ static: true, text: "true" });
   });
 
-  it("keeps a quoted multiline substitution conservative without a dialect", () => {
+  it("resolves past a quoted multiline substitution without a dialect", () => {
+    // Blank lines after `$(` are not continuations, so every shell, Zsh
+    // included, runs printf inside the quotes and passes one field A=x.
     const result = resolve('env A="$(\n\nprintf x)" true');
-    expect(result.chainIndices).toEqual([0, 1]);
-    expect(result.effective).toEqual({ static: false, reason: "expansion" });
+    expect(result.chainIndices).toEqual([0, 2]);
+    expect(result.effective).toEqual({ static: true, text: "true" });
   });
 
   // Bash passes A=v, /usr/bin/printf and true when the nameref targets a[@].

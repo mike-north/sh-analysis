@@ -92,7 +92,7 @@
     "yaml": "^2.8.1"
   },
   "dependencies": {
-    "sh-ast": "^0.14.0"
+    "sh-ast": "^0.16.0"
   },
   "types": "./dist/index.d.ts",
   "author": "Mike North <michael.l.north@gmail.com>"

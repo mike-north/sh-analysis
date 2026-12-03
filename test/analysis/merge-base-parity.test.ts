@@ -45,6 +45,22 @@ function compare(
   );
 }
 
+/**
+ * sh-ast 0.16.0 added `ArithmExp.RightEnd`, which the baseline's parse lacks.
+ * Drop it only where it is unset (no split closer), so a set value still fails.
+ */
+function withoutUnsetRightEnd(value: unknown): unknown {
+  return JSON.parse(JSON.stringify(value), (key, field: unknown) =>
+    key === "RightEnd" &&
+    typeof field === "object" &&
+    field !== null &&
+    "IsValid" in field &&
+    field.IsValid === false
+      ? undefined
+      : field,
+  );
+}
+
 /** Compare each row separately so word and command mismatches stay legible. */
 function compareRows(
   actual: readonly unknown[],
@@ -83,7 +99,7 @@ it("matches merge-base word resolution, inventory and argv0 without a dialect", 
     const expected = cases[caseIndex];
     compareRows(actual.words, expected.words, caseIndex, script, "resolveWord");
     compare(
-      actual.inventory,
+      withoutUnsetRightEnd(actual.inventory),
       expected.inventory,
       caseIndex,
       script,
