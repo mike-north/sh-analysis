@@ -479,8 +479,10 @@ export function isProtectedDeclarationAssignment(
   );
 }
 
-/** Identifies the scalar assignment prefix represented in the leading literal. */
-function scalarAssignmentPrefix(first: Node | undefined): string | undefined {
+/** Identifies the scalar assignment prefix represented in the leading literal. @internal */
+export function scalarAssignmentPrefix(
+  first: Node | undefined,
+): string | undefined {
   if (first?.Type === "Lit" && typeof first.Value === "string") {
     return /^[a-zA-Z_][a-zA-Z_0-9]*\+?=/.exec(first.Value)?.[0];
   }
@@ -651,8 +653,8 @@ export function hasOpaqueZshParameter(parts: readonly Node[]): boolean {
   return false;
 }
 
-/** A source position can establish a byte span only when the parser recorded it. */
-function measuredPosition(position: SyntaxPos): boolean {
+/** Whether a syntax position has reliable byte offsets. @internal */
+export function measuredPosition(position: SyntaxPos): boolean {
   return position.IsValid && !position.IsRecovered && !position.OffsetOverflow;
 }
 
@@ -889,41 +891,4 @@ export function resolveObservedWord(
     text += result.text;
   }
   return { static: true, text };
-}
-
-/**
- * Returns a fixed scalar assignment prefix when the operand is one shell
- * field. Bash treats tilde replacement as quoted, and ANSI-C quotes preserve
- * field boundaries even when a Unicode escape's encoding depends on locale.
- * Other parts must resolve as literals, with brace and pathname expansion
- * ruled out for the full word. Zsh glob qualifiers can remove the prefix
- * or the entire operand.
- *
- * @internal
- */
-export function singleFieldAssignmentPrefix(
-  word: Node | null | undefined,
-  dialect?: ResolveWordOptions["dialect"],
-): string | undefined {
-  if (word?.Type !== "Word" || word.Parts?.includes(null)) return undefined;
-  const parts = nodeArray(word.Parts);
-  const prefix = scalarAssignmentPrefix(parts[0]);
-  if (
-    prefix === undefined ||
-    (dialect !== undefined && hasUnsupportedWordSyntax(word, parts)) ||
-    observeBraces(word, dialect !== "posix", dialect) !== false ||
-    hasUnquotedBracketExpression(parts)
-  ) {
-    return undefined;
-  }
-  for (const part of parts) {
-    const result = resolvePart(part, "unquoted", true, dialect);
-    if (
-      !result.ok &&
-      !(part.Type === "SglQuoted" && part.Dollar && result.reason === "locale")
-    ) {
-      return undefined;
-    }
-  }
-  return prefix;
 }

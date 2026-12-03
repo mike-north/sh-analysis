@@ -8,9 +8,12 @@ import {
   DefaultUnset,
   DefaultUnsetOrNull,
   OptOn,
+  OptUnset,
+  nodeEnd,
+  nodePos,
   walk,
 } from "sh-ast";
-import type { Node, ParamExp, Word } from "sh-ast";
+import type { DblQuoted, Node, ParamExp, Word } from "sh-ast";
 import { observeBraces } from "./brace-observation.js";
 import { decodeUnquotedLit } from "./decode-lit.js";
 import { nodeArray } from "./node-helpers.js";
@@ -22,10 +25,12 @@ import {
   hasUnquotedBracketExpression,
   hasUnsupportedWordSyntax,
   isProtectedDeclarationAssignment,
+  measuredPosition,
   mkshDeclarationMaySplit,
   resolveObservedWord,
   resolvePart,
   resolveWord,
+  scalarAssignmentPrefix,
   wordFilenameExpansions,
   zshAssignmentValueStart,
 } from "./resolve-word.js";
@@ -214,15 +219,29 @@ function parameter(
     part.Index === null &&
     typeof special === "string" &&
     /^[a-zA-Z_][a-zA-Z_0-9]*$/.test(special);
-  const explicitSplit = zsh && part.Split === OptOn;
+  // sh-ast can represent a continued ${=name} as an assignment operator
+  // without a target. That shape cannot rule out Zsh's split modifier.
+  const mayExplicitlySplit =
+    zsh &&
+    (part.Split === OptOn ||
+      (part.Param === null &&
+        part.NestedParam === null &&
+        part.Exp?.Op === AssignUnset));
   const explicitGlob = zsh && part.GlobSubst === OptOn && !quoted;
   if (explicitGlob && filenameGeneration !== false)
     observation.features.add("glob");
   const maySplit = !quoted && !zsh;
   if (maySplit || explicitGlob) observation.generatedGlob = true;
+  // Bash's plain ${!array[*]} joins its indices inside double quotes.
+  const joinedArrayIndices =
+    quoted &&
+    subscript === "*" &&
+    part.Exp === null &&
+    part.Repl === null &&
+    part.Slice === null;
   const mayProduceList =
     (zsh &&
-      (part.Flags !== null || explicitSplit || part.RcExpand === OptOn)) ||
+      (part.Flags !== null || mayExplicitlySplit || part.RcExpand === OptOn)) ||
     (!part.Length &&
       !part.IsSet &&
       (special === "@" ||
@@ -230,7 +249,7 @@ function parameter(
         zshRange ||
         zshNamedValue ||
         (!quoted && zsh && (special === "*" || subscript === "*")) ||
-        part.Excl ||
+        (part.Excl && !joinedArrayIndices) ||
         operandMayForwardList ||
         nested?.many === true));
   return dynamic(quoted && !mayProduceList, maySplit || mayProduceList);
@@ -385,7 +404,7 @@ function summarizePart(
   return dynamic(part.Type === "SglQuoted", part.Type !== "SglQuoted");
 }
 
-/** Any brace under a Zsh parameter can invalidate the apparent operand boundary. */
+/** An exposed brace under a Zsh parameter can invalidate the operand boundary. */
 function zshParameterContainsBrace(part: ParamExp): boolean {
   let found = false;
   walk(part, (node) => {
@@ -393,7 +412,10 @@ function zshParameterContainsBrace(part: ParamExp): boolean {
       return false;
     found =
       node?.Type === "BraceExp" ||
-      ((node?.Type === "Lit" || node?.Type === "SglQuoted") &&
+      (node?.Type === "Lit" &&
+        typeof node.Value === "string" &&
+        decodeUnquotedLit(node.Value, "zsh").hasBrace) ||
+      (node?.Type === "SglQuoted" &&
         typeof node.Value === "string" &&
         /[{}]/.test(node.Value));
     return !found;
@@ -459,6 +481,168 @@ function summarize(
     );
   }
   return merged;
+}
+
+const utf8 = new TextEncoder();
+
+/** A Bash default can forward fields, so only a plain literal is admitted here. */
+function scalarParameterEnd(
+  part: ParamExp,
+  nameEnd: number,
+  dialect: ResolveWordOptions["dialect"],
+): number | undefined {
+  if (part.Exp === null) return nameEnd;
+  if (dialect !== "bash" || part.Short) return undefined;
+  const { Op, Word: operand } = part.Exp;
+  if (Op !== DefaultUnset && Op !== DefaultUnsetOrNull) return undefined;
+  const literal = operand?.Parts?.length === 1 ? operand.Parts[0] : undefined;
+  if (
+    literal?.Type !== "Lit" ||
+    typeof literal.Value !== "string" ||
+    !/^[A-Za-z_0-9 ./:+-]+$/u.test(literal.Value) ||
+    !measuredPosition(literal.ValuePos) ||
+    !measuredPosition(literal.ValueEnd) ||
+    literal.ValuePos.Offset !== nameEnd + (Op === DefaultUnset ? 1 : 2) ||
+    literal.ValueEnd.Offset !== literal.ValuePos.Offset + literal.Value.length
+  )
+    return undefined;
+  return literal.ValueEnd.Offset;
+}
+
+/** Accepts an ordinary named parameter with an optional proven scalar default. */
+function scalarNamedParameter(
+  part: ParamExp,
+  dialect: ResolveWordOptions["dialect"],
+  arrayNamerefs: ReadonlySet<string> | undefined,
+): boolean {
+  const name = part.Param;
+  return (
+    name !== null &&
+    typeof name.Value === "string" &&
+    /^[A-Za-z_][A-Za-z_0-9]*$/u.test(name.Value) &&
+    !arrayNamerefs?.has(name.Value) &&
+    measuredPosition(name.ValuePos) &&
+    measuredPosition(name.ValueEnd) &&
+    name.ValuePos.Offset === part.Dollar.Offset + (part.Short ? 1 : 2) &&
+    name.ValueEnd.Offset === name.ValuePos.Offset + name.Value.length &&
+    (part.Short ||
+      (measuredPosition(part.Rbrace) &&
+        part.Rbrace.Offset ===
+          scalarParameterEnd(part, name.ValueEnd.Offset, dialect))) &&
+    (!part.Short || part.Exp === null) &&
+    part.Flags === null &&
+    part.Index === null &&
+    part.Modifiers === null &&
+    part.Names === 0 &&
+    part.NestedParam === null &&
+    part.Repl === null &&
+    part.Slice === null &&
+    part.GlobSubst === OptUnset &&
+    part.RcExpand === OptUnset &&
+    part.Split === OptUnset &&
+    !part.Excl &&
+    !part.IsSet &&
+    !part.Length &&
+    !part.Width
+  );
+}
+
+/** Proves the field boundary from a restricted set of directly quoted parts. */
+function quotedValueIsScalar(
+  quote: DblQuoted,
+  dialect: ResolveWordOptions["dialect"],
+  arrayNamerefs: ReadonlySet<string> | undefined,
+): boolean {
+  if (
+    quote.Dollar ||
+    !measuredPosition(quote.Left) ||
+    !measuredPosition(quote.Right)
+  )
+    return false;
+  let offset = quote.Left.Offset + 1;
+  for (const part of quote.Parts ?? []) {
+    if (part === null || part.Type === "TypedNil") return false;
+    const start = nodePos(part);
+    const end = nodeEnd(part);
+    // The parser can omit continuations from literal payloads or between parts.
+    if (
+      !measuredPosition(start) ||
+      !measuredPosition(end) ||
+      start.Offset !== offset
+    )
+      return false;
+    switch (part.Type) {
+      case "Lit":
+        // sh-ast keeps the escape in the literal node. A protected dollar
+        // contributes literal text without opening another expansion.
+        if (
+          typeof part.Value !== "string" ||
+          part.Value.replaceAll("\\$", "").includes("\\") ||
+          end.Offset - start.Offset !== utf8.encode(part.Value).length
+        )
+          return false;
+        break;
+      case "ParamExp":
+        if (!scalarNamedParameter(part, dialect, arrayNamerefs)) return false;
+        break;
+      case "CmdSubst":
+        break;
+      case "ArithmExp":
+        if (dialect !== "bash") return false;
+        break;
+      default:
+        return false;
+    }
+    offset = end.Offset;
+  }
+  return offset === quote.Right.Offset;
+}
+
+/**
+ * Returns the fixed scalar assignment prefix of a one-field wrapper operand.
+ * The prefix anchors the field. Quoted scalar expansions and Bash tilde
+ * replacements preserve its boundary, as do locale-dependent ANSI-C quotes.
+ * Brace and pathname expansion must be ruled out for the full word.
+ * @internal
+ */
+export function singleFieldAssignmentPrefix(
+  word: Node | null | undefined,
+  dialect: ResolveWordOptions["dialect"],
+  arrayNamerefs?: ReadonlySet<string>,
+): string | undefined {
+  if (word?.Type !== "Word" || word.Parts?.includes(null)) return undefined;
+  const parts = nodeArray(word.Parts);
+  const prefix = scalarAssignmentPrefix(parts[0]);
+  if (
+    prefix === undefined ||
+    hasUnsupportedWordSyntax(word, parts) ||
+    observeBraces(word, dialect !== "posix", dialect) !== false ||
+    hasUnquotedBracketExpression(parts)
+  ) {
+    return undefined;
+  }
+  for (const part of parts) {
+    if (part.Type === "Lit") {
+      // Wrapper options do not establish whether EXTENDED_GLOB is enabled.
+      if (
+        typeof part.Value !== "string" ||
+        decodeUnquotedLit(part.Value, dialect ?? "zsh", true).hasGlob
+      )
+        return undefined;
+      continue;
+    }
+    const result = resolvePart(part, "unquoted", true, dialect);
+    if (result.ok) continue;
+    if (
+      part.Type === "DblQuoted" &&
+      quotedValueIsScalar(part, dialect, arrayNamerefs)
+    )
+      continue;
+    if (part.Type === "SglQuoted" && part.Dollar && result.reason === "locale")
+      continue;
+    return undefined;
+  }
+  return prefix;
 }
 
 /** Counts literal brace alternatives and records how many lack a field anchor. */
@@ -538,11 +722,14 @@ function missingWordFacts(): WordFacts {
  * native Zsh (`zsh -f`, with EXTENDED_GLOB, SH_WORD_SPLIT and GLOB_SUBST off),
  * mksh, or dash. Bash nullglob may be enabled. The caller can indicate
  * suppressed filename or brace expansion. Environment, variable values
- * (including array values) and message catalogs are arbitrary. Variables have
- * no nameref, array-slice, or other attributes that change how a quoted scalar
- * expands. Builtin
- * recognition assumes names such as command, builtin, export, readonly and
- * local refer to the shell's own utilities, with alias and function shadowing
+ * (including array values) and message catalogs are arbitrary. A plain named
+ * parameter in double quotes contributes one field under the assumption that
+ * the name is not a nameref to an array. Field counts do not track runtime
+ * variable attributes. Wrapper resolution uses the same assumption for names
+ * without literal array-nameref evidence in the analyzed tree. Dynamic or
+ * sourced declarations and changes to nameref targets are outside that model.
+ * Builtin recognition assumes names such as command, builtin, export, readonly
+ * and local refer to the shell's own utilities, with alias and function shadowing
  * outside the model. Other non-default options and caller-built or mutated
  * syntax are outside the guarantee. Unbounded cases retain no literal edge
  * guarantees.
