@@ -4,11 +4,14 @@
  * a command is safe, permitted, installed, or guaranteed to execute successfully.
  */
 import { ShAnalyzeInvalidWrapperSpecError } from "./errors.js";
-import { commandWordFacts } from "./describe-word.js";
+import {
+  commandWordFacts,
+  singleFieldAssignmentPrefix,
+} from "./describe-word.js";
 import { deepFreeze } from "./deep-freeze.js";
 import { nodeArray } from "./node-helpers.js";
+import { observedArrayNamerefs } from "./array-namerefs.js";
 import type { CommandSite } from "./enumerate-commands.js";
-import { singleFieldAssignmentPrefix } from "./resolve-word.js";
 import type { ResolveWordOptions, WordResolution } from "./resolve-word.js";
 
 /**
@@ -959,6 +962,10 @@ function advancePastWrapperOperands(
   let positionalSeen = 0;
   let optionsEnded = false;
   const assignmentGrammar = spec.assignmentOperands;
+  const arrayNamerefs =
+    dialect === undefined || dialect === "bash"
+      ? observedArrayNamerefs(site.node)
+      : undefined;
   const requiredPositional = spec.positionalOperandsBeforeCommand ?? 0;
   while (index < argv.length) {
     // `index < argv.length` just checked above, so this is a real element.
@@ -967,10 +974,13 @@ function advancePastWrapperOperands(
       ? word.text
       : assignmentGrammar !== undefined &&
           (assignmentGrammar === "env" || !optionsEnded) &&
-          (word.reason === "tilde" || word.reason === "locale")
+          (word.reason === "tilde" ||
+            word.reason === "locale" ||
+            word.reason === "expansion")
         ? singleFieldAssignmentPrefix(
             site.node.Args?.[originalIndex(index)],
             dialect,
+            arrayNamerefs,
           )
         : undefined;
     if (text === undefined) {
@@ -1488,9 +1498,15 @@ function validateInterpreterSpec(
  * command) or add their own (e.g. a project's `with-retry` helper) and
  * both directions are followed identically to any built-in entry.
  *
- * Wrappers can skip an assignment with a fixed scalar prefix when its syntax
- * guarantees one field even though its value is uncertain. Otherwise, four
- * distinct cases all stop the chain immediately at that word rather than
+ * Wrappers can skip an assignment with a fixed scalar prefix and a quoted
+ * value consisting of literal text (including escaped dollars), plain named
+ * parameters, or command substitutions. With an explicit Bash dialect, a
+ * plain parameter with a simple literal default and quoted arithmetic can
+ * also establish one field. Plain parameters use the field-count assumption
+ * documented in {@link describeWord}. Literal Bash declarations of namerefs
+ * to array `[@]` in the enumerated tree preserve uncertainty for those names.
+ * Otherwise,
+ * four distinct cases all stop the chain immediately at that word rather than
  * falling back to any other guess:
  *
  * 1. `argv0` or any wrapper's located word itself resolves `static: false`

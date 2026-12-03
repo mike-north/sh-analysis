@@ -14,15 +14,17 @@ import type {
   ResolveArgv0Options,
   WrapperSpec,
 } from "../../src/index.js";
-import { LangZsh, parseSync } from "sh-ast";
+import { LangMirBSDKorn, LangZsh, parseSync } from "sh-ast";
 import { ShAnalyzeInvalidWrapperSpecError } from "../../src/index.js";
 
-/** Resolve the sole simple command in a fixture without executing its source. */
+/** Resolve the sole outer command in a fixture without executing its source. */
 function resolve(
   source: string,
   options?: ResolveArgv0Options,
 ): Argv0Resolution {
-  const sites = enumerateCommands(parseSync(source)).commands;
+  const sites = enumerateCommands(parseSync(source)).commands.filter(
+    (site) => site.context.length === 0,
+  );
   expect(sites).toHaveLength(1);
   const site = sites.at(0);
   if (site === undefined) {
@@ -196,11 +198,216 @@ describe("utility assignment operands", () => {
     });
   });
 
-  it("dynamic operands remain unresolved rather than skipped as assignments", () => {
-    expect(resolve('env A-B="$x" rm').effective).toEqual({
-      static: false,
-      reason: "expansion",
+  // Bash keeps a quoted scalar expansion in the same field as its prefix,
+  // including when the value contains spaces. env and sudo consume that field.
+  it.each([
+    ['env FOO="$val" git push', 2],
+    ['env FOO="$(date)" git push', 2],
+    ['sudo FOO="$x" git push', 2],
+    ['env -i A=1 FOO="$x" git push', 4],
+    ['env A="pre${val}$(date)" git', 2],
+    [String.raw`env A="$x"\# git`, 2],
+  ])("%s finds git after the assignments", (source, index) => {
+    const result = resolve(source);
+    expect(result.chainIndices).toEqual([0, index]);
+    expect(result.effective).toEqual({ static: true, text: "git" });
+  });
+
+  it("uses Bash word facts for a quoted scalar without runtime attributes", () => {
+    const file = parseSync('r="x printf"; env A="$r" true');
+    const [site] = enumerateCommands(file, { dialect: "bash" }).commands;
+    expect(site.argvFacts?.[1]?.fields).toEqual({ min: 1, max: 1 });
+    const result = resolveArgv0(site);
+    expect(result.chainIndices).toEqual([0, 2]);
+    expect(result.effective).toEqual({ static: true, text: "true" });
+  });
+
+  it.each([
+    String.raw`env A=~/"\$" true`,
+    String.raw`env A="$(printf x)\$" true`,
+    String.raw`env A="$x\$" true`,
+    String.raw`env A=~/"a\"b" true`,
+    String.raw`env A=~/"a\\b" true`,
+  ])(
+    "%s preserves a quoted literal escape in the assignment field",
+    (source) => {
+      for (const options of [undefined, { dialect: "bash" }] as const) {
+        const result = resolve(source, options);
+        expect(result.chainIndices).toEqual([0, 2]);
+        expect(result.effective).toEqual({ static: true, text: "true" });
+      }
+    },
+  );
+
+  // The wrapper proof is limited to a subset of quoted shell syntax.
+  it.each([
+    'env A="${x:-\\{}" true',
+    'env A="${x:-\\}}" true',
+    'env A="${!a[*]}" true',
+    'env A="${u:-"$""{,@}"}" true',
+    'env A="prefix' + "\\\n" + '$x" true',
+  ])("%s stops outside the supported quoted syntax", (source) => {
+    const result = resolve(source);
+    expect(result.chainIndices).toEqual([0, 1]);
+    expect(result.effective).toEqual({ static: false, reason: "expansion" });
+  });
+
+  it("keeps a quoted parameter default conservatively unresolved", () => {
+    const result = resolve('env A="${x:-default}" true');
+    expect(result.chainIndices).toEqual([0, 1]);
+    expect(result.effective).toEqual({ static: false, reason: "expansion" });
+  });
+
+  // Bash keeps the default, an existing value with spaces, and arithmetic in one field.
+  it.each([
+    'env A="${x:-default}" true',
+    'x="two words"; env A="${x:-default}" true',
+    'env A="$((1+2))" true',
+  ])("%s resolves a single field with the Bash dialect", (source) => {
+    const [site] = enumerateCommands(parseSync(source), {
+      dialect: "bash",
+    }).commands;
+    expect(site.argvFacts?.[1]?.fields).toEqual({ min: 1, max: 1 });
+    const result = resolveArgv0(site);
+    expect(result.chainIndices).toEqual([0, 2]);
+    expect(result.effective).toEqual({ static: true, text: "true" });
+  });
+
+  it("keeps a quoted multiline substitution conservative without a dialect", () => {
+    const result = resolve('env A="$(\n\nprintf x)" true');
+    expect(result.chainIndices).toEqual([0, 1]);
+    expect(result.effective).toEqual({ static: false, reason: "expansion" });
+  });
+
+  // Bash passes A=v, /usr/bin/printf and true when the nameref targets a[@].
+  it.each([
+    "declare -n ref='a[@]'; env A=\"$ref\" true",
+    'typeset -gn r="a[@]"; env A="$r" true',
+    'f() { local -nr r="a[@]"; env A="$r" true; }; f',
+    'builtin declare "-n" r="a[@]"; env A="$r" true',
+  ])("%s leaves the wrapped command unresolved", (source) => {
+    const file = parseSync(`a=(v /usr/bin/printf); ${source}`);
+    for (const options of [undefined, { dialect: "bash" }] as const) {
+      const site = enumerateCommands(file, options).commands.find(
+        ({ argv0 }) => argv0.static && argv0.text === "env",
+      );
+      if (!site) throw new Error("fixture must contain env");
+      const result = resolveArgv0(site);
+      expect(result.chainIndices).toEqual([0, 1]);
+      expect(result.effective).toEqual({ static: false, reason: "expansion" });
+      expect(resolveArgv0({ ...site })).toEqual(result);
+    }
+  });
+
+  it("keeps a different quoted variable scalar beside an array nameref", () => {
+    const result = resolve(
+      'a=(v /usr/bin/printf); declare -n other="a[@]"; r="two words"; env A="$r" true',
+    );
+    expect(result.chainIndices).toEqual([0, 2]);
+    expect(result.effective).toEqual({ static: true, text: "true" });
+  });
+
+  it("keeps a quoted Bash default that forwards $@ unresolved", () => {
+    const [site] = enumerateCommands(parseSync('env A="${x:-$@}" true'), {
+      dialect: "bash",
+    }).commands;
+    const result = resolveArgv0(site);
+    expect(result.chainIndices).toEqual([0, 1]);
+    expect(result.effective).toEqual({ static: false, reason: "expansion" });
+  });
+
+  it("uses the same scalar-parameter assumption for mksh", () => {
+    const file = parseSync('typeset -n r=x; env A="$r" true', {
+      Variant: LangMirBSDKorn,
     });
+    const [site] = enumerateCommands(file, { dialect: "mksh" }).commands;
+    const result = resolveArgv0(site);
+    expect(result.chainIndices).toEqual([0, 2]);
+    expect(result.effective).toEqual({ static: true, text: "true" });
+  });
+
+  it("still accepts quoted command substitution in a tree with a nameref", () => {
+    const file = parseSync('declare -n r="a[@]"; env A="$(date)" true');
+    const [site] = enumerateCommands(file).commands;
+    const result = resolveArgv0(site);
+    expect(result.chainIndices).toEqual([0, 2]);
+    expect(result.effective).toEqual({ static: true, text: "true" });
+  });
+
+  it.each(["declare +n r", "declare -- r=-n", "declare -x r=-n"])(
+    "%s has no nameref-enabling option",
+    (declaration) => {
+      const [site] = enumerateCommands(
+        parseSync(`${declaration}; env A="$r" true`),
+      ).commands;
+      const result = resolveArgv0(site);
+      expect(result.chainIndices).toEqual([0, 2]);
+      expect(result.effective).toEqual({ static: true, text: "true" });
+    },
+  );
+
+  // Bash word splitting and the quoted "$@" and "${array[@]}" expansions
+  // can each produce additional arguments before git.
+  it.each([
+    "env FOO=$val git push",
+    'env FOO="$@" git push',
+    'env FOO="${array[@]}" git push',
+    'env FOO="${val:-$@}" git push',
+    'env A="${!a[@]}" git',
+    // A Bash message catalog can translate hello to $@ and forward a list.
+    'env A="${x:-$"hello"}" git',
+  ])("%s stops at a value that can produce multiple fields", (source) => {
+    const result = resolve(source);
+    expect(result.chainIndices).toEqual([0, 1]);
+    expect(result.effective).toEqual({ static: false, reason: "expansion" });
+  });
+
+  it("requires a fixed scalar assignment prefix", () => {
+    const result = resolve('env A-B="$x" rm');
+    expect(result.chainIndices).toEqual([0, 1]);
+    expect(result.effective).toEqual({ static: false, reason: "expansion" });
+  });
+
+  // Native Zsh can split ${=val} or match multiple paths with a numeric glob.
+  it.each([
+    'FOO="${=val}"',
+    'FOO="$val"<1-2>',
+    'FOO="${u:' + "\\\n" + '-$@}"',
+    'FOO="${u:-$' + "\\\n" + '@}"',
+  ])(
+    "stops at a Zsh operand that can produce multiple fields (%s)",
+    (operand) => {
+      const file = parseSync(`env ${operand} git push`, { Variant: LangZsh });
+      const [site] = enumerateCommands(file).commands;
+      const result = resolveArgv0(site);
+      expect(result.chainIndices).toEqual([0, 1]);
+      expect(result.effective).toEqual({ static: false, reason: "expansion" });
+    },
+  );
+
+  it("stops at an unquoted Zsh extended glob operator after a quoted value", () => {
+    // With EXTENDED_GLOB and x empty, A="$x"# matches both A and A=.
+    const file = parseSync('x=; env A="$x"# git', { Variant: LangZsh });
+    const [site] = enumerateCommands(file).commands;
+    for (const options of [undefined, { dialect: "zsh" }] as const) {
+      const result = resolveArgv0(site, options);
+      expect(result.chainIndices).toEqual([0, 1]);
+      expect(result.effective).toEqual({ static: false, reason: "expansion" });
+    }
+  });
+
+  it("stops at a Zsh split modifier after a line continuation", () => {
+    // Zsh passes A=v, printf and true when x is 'v printf'.
+    const source = 'x="v printf"; env A="${' + "\\\n" + '=x}" true';
+    const file = parseSync(source, { Variant: LangZsh });
+    const [site] = enumerateCommands(file).commands;
+    for (const options of [undefined, { dialect: "zsh" }] as const) {
+      const result = resolveArgv0(site, options);
+      expect(result.chainIndices).toEqual([0, 1]);
+      expect(result.effective).toEqual({ static: false, reason: "expansion" });
+    }
+    const [withFacts] = enumerateCommands(file, { dialect: "zsh" }).commands;
+    expect(withFacts.argvFacts?.[1]?.fields).toEqual({ min: 0, max: null });
   });
 
   it.each(["A=~/x", "A=$'\\u00e9'", 'A=~"/x"'])(
