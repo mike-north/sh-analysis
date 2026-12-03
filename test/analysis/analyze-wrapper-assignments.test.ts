@@ -226,12 +226,16 @@ describe("utility assignment operands", () => {
     String.raw`env A=~/"\$" true`,
     String.raw`env A="$(printf x)\$" true`,
     String.raw`env A="$x\$" true`,
+    String.raw`env A=~/"a\"b" true`,
+    String.raw`env A=~/"a\\b" true`,
   ])(
-    "%s preserves a quoted literal dollar in the assignment field",
+    "%s preserves a quoted literal escape in the assignment field",
     (source) => {
-      const result = resolve(source);
-      expect(result.chainIndices).toEqual([0, 2]);
-      expect(result.effective).toEqual({ static: true, text: "true" });
+      for (const options of [undefined, { dialect: "bash" }] as const) {
+        const result = resolve(source, options);
+        expect(result.chainIndices).toEqual([0, 2]);
+        expect(result.effective).toEqual({ static: true, text: "true" });
+      }
     },
   );
 
@@ -254,33 +258,62 @@ describe("utility assignment operands", () => {
     expect(result.effective).toEqual({ static: false, reason: "expansion" });
   });
 
+  // Bash keeps the default, an existing value with spaces, and arithmetic in one field.
+  it.each([
+    'env A="${x:-default}" true',
+    'x="two words"; env A="${x:-default}" true',
+    'env A="$((1+2))" true',
+  ])("%s resolves a single field with the Bash dialect", (source) => {
+    const [site] = enumerateCommands(parseSync(source), {
+      dialect: "bash",
+    }).commands;
+    expect(site.argvFacts?.[1]?.fields).toEqual({ min: 1, max: 1 });
+    const result = resolveArgv0(site);
+    expect(result.chainIndices).toEqual([0, 2]);
+    expect(result.effective).toEqual({ static: true, text: "true" });
+  });
+
   it("keeps a quoted multiline substitution conservative without a dialect", () => {
     const result = resolve('env A="$(\n\nprintf x)" true');
     expect(result.chainIndices).toEqual([0, 1]);
     expect(result.effective).toEqual({ static: false, reason: "expansion" });
   });
 
-  // These fixtures exercise the analyzer's field assumption even where Bash
-  // can produce different fields at runtime.
+  // Bash passes A=v, /usr/bin/printf and true when the nameref targets a[@].
   it.each([
-    'declare -n r="a[@]"; env A="$r" true',
+    "declare -n ref='a[@]'; env A=\"$ref\" true",
     'typeset -gn r="a[@]"; env A="$r" true',
     'f() { local -nr r="a[@]"; env A="$r" true; }; f',
     'builtin declare "-n" r="a[@]"; env A="$r" true',
-    'd=declare; "$d" -n r="a[@]"; env A="$r" true',
-    'env A="$r" true; declare -n other="a[@]"',
-  ])("%s follows the documented scalar-parameter assumption", (source) => {
-    const file = parseSync(`a=(q /usr/bin/printf); ${source}`);
+  ])("%s leaves the wrapped command unresolved", (source) => {
+    const file = parseSync(`a=(v /usr/bin/printf); ${source}`);
     for (const options of [undefined, { dialect: "bash" }] as const) {
       const site = enumerateCommands(file, options).commands.find(
         ({ argv0 }) => argv0.static && argv0.text === "env",
       );
       if (!site) throw new Error("fixture must contain env");
       const result = resolveArgv0(site);
-      expect(result.chainIndices).toEqual([0, 2]);
-      expect(result.effective).toEqual({ static: true, text: "true" });
+      expect(result.chainIndices).toEqual([0, 1]);
+      expect(result.effective).toEqual({ static: false, reason: "expansion" });
       expect(resolveArgv0({ ...site })).toEqual(result);
     }
+  });
+
+  it("keeps a different quoted variable scalar beside an array nameref", () => {
+    const result = resolve(
+      'a=(v /usr/bin/printf); declare -n other="a[@]"; r="two words"; env A="$r" true',
+    );
+    expect(result.chainIndices).toEqual([0, 2]);
+    expect(result.effective).toEqual({ static: true, text: "true" });
+  });
+
+  it("keeps a quoted Bash default that forwards $@ unresolved", () => {
+    const [site] = enumerateCommands(parseSync('env A="${x:-$@}" true'), {
+      dialect: "bash",
+    }).commands;
+    const result = resolveArgv0(site);
+    expect(result.chainIndices).toEqual([0, 1]);
+    expect(result.effective).toEqual({ static: false, reason: "expansion" });
   });
 
   it("uses the same scalar-parameter assumption for mksh", () => {

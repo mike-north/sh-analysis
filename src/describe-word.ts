@@ -483,21 +483,53 @@ function summarize(
   return merged;
 }
 
-/** Accepts only a contiguous short or braced identifier without expansion modifiers. */
-function plainNamedParameter(part: ParamExp): boolean {
+const utf8 = new TextEncoder();
+
+/** A Bash default can forward fields, so only a plain literal is admitted here. */
+function scalarParameterEnd(
+  part: ParamExp,
+  nameEnd: number,
+  dialect: ResolveWordOptions["dialect"],
+): number | undefined {
+  if (part.Exp === null) return nameEnd;
+  if (dialect !== "bash" || part.Short) return undefined;
+  const { Op, Word: operand } = part.Exp;
+  if (Op !== DefaultUnset && Op !== DefaultUnsetOrNull) return undefined;
+  const literal = operand?.Parts?.length === 1 ? operand.Parts[0] : undefined;
+  if (
+    literal?.Type !== "Lit" ||
+    typeof literal.Value !== "string" ||
+    !/^[A-Za-z_0-9 ./:+-]+$/u.test(literal.Value) ||
+    !measuredPosition(literal.ValuePos) ||
+    !measuredPosition(literal.ValueEnd) ||
+    literal.ValuePos.Offset !== nameEnd + (Op === DefaultUnset ? 1 : 2) ||
+    literal.ValueEnd.Offset !== literal.ValuePos.Offset + literal.Value.length
+  )
+    return undefined;
+  return literal.ValueEnd.Offset;
+}
+
+/** Accepts an ordinary named parameter with an optional proven scalar default. */
+function scalarNamedParameter(
+  part: ParamExp,
+  dialect: ResolveWordOptions["dialect"],
+  arrayNamerefs: ReadonlySet<string> | undefined,
+): boolean {
   const name = part.Param;
   return (
     name !== null &&
     typeof name.Value === "string" &&
     /^[A-Za-z_][A-Za-z_0-9]*$/u.test(name.Value) &&
+    !arrayNamerefs?.has(name.Value) &&
     measuredPosition(name.ValuePos) &&
     measuredPosition(name.ValueEnd) &&
     name.ValuePos.Offset === part.Dollar.Offset + (part.Short ? 1 : 2) &&
     name.ValueEnd.Offset === name.ValuePos.Offset + name.Value.length &&
     (part.Short ||
       (measuredPosition(part.Rbrace) &&
-        part.Rbrace.Offset === name.ValueEnd.Offset)) &&
-    part.Exp === null &&
+        part.Rbrace.Offset ===
+          scalarParameterEnd(part, name.ValueEnd.Offset, dialect))) &&
+    (!part.Short || part.Exp === null) &&
     part.Flags === null &&
     part.Index === null &&
     part.Modifiers === null &&
@@ -515,10 +547,12 @@ function plainNamedParameter(part: ParamExp): boolean {
   );
 }
 
-const utf8 = new TextEncoder();
-
 /** Proves the field boundary from a restricted set of directly quoted parts. */
-function quotedValueIsScalar(quote: DblQuoted): boolean {
+function quotedValueIsScalar(
+  quote: DblQuoted,
+  dialect: ResolveWordOptions["dialect"],
+  arrayNamerefs: ReadonlySet<string> | undefined,
+): boolean {
   if (
     quote.Dollar ||
     !measuredPosition(quote.Left) ||
@@ -549,9 +583,12 @@ function quotedValueIsScalar(quote: DblQuoted): boolean {
           return false;
         break;
       case "ParamExp":
-        if (!plainNamedParameter(part)) return false;
+        if (!scalarNamedParameter(part, dialect, arrayNamerefs)) return false;
         break;
       case "CmdSubst":
+        break;
+      case "ArithmExp":
+        if (dialect !== "bash") return false;
         break;
       default:
         return false;
@@ -571,6 +608,7 @@ function quotedValueIsScalar(quote: DblQuoted): boolean {
 export function singleFieldAssignmentPrefix(
   word: Node | null | undefined,
   dialect: ResolveWordOptions["dialect"],
+  arrayNamerefs?: ReadonlySet<string>,
 ): string | undefined {
   if (word?.Type !== "Word" || word.Parts?.includes(null)) return undefined;
   const parts = nodeArray(word.Parts);
@@ -593,12 +631,13 @@ export function singleFieldAssignmentPrefix(
         return undefined;
       continue;
     }
-    if (part.Type === "DblQuoted") {
-      if (!quotedValueIsScalar(part)) return undefined;
-      continue;
-    }
     const result = resolvePart(part, "unquoted", true, dialect);
     if (result.ok) continue;
+    if (
+      part.Type === "DblQuoted" &&
+      quotedValueIsScalar(part, dialect, arrayNamerefs)
+    )
+      continue;
     if (part.Type === "SglQuoted" && part.Dollar && result.reason === "locale")
       continue;
     return undefined;
@@ -685,8 +724,10 @@ function missingWordFacts(): WordFacts {
  * suppressed filename or brace expansion. Environment, variable values
  * (including array values) and message catalogs are arbitrary. A plain named
  * parameter in double quotes contributes one field under the assumption that
- * the name is not a nameref to an array. This package does not track namerefs
- * or other variable attributes that change how a quoted scalar expands.
+ * the name is not a nameref to an array. Field counts do not track runtime
+ * variable attributes. Wrapper resolution uses the same assumption for names
+ * without literal array-nameref evidence in the analyzed tree. Dynamic or
+ * sourced declarations and changes to nameref targets are outside that model.
  * Builtin recognition assumes names such as command, builtin, export, readonly
  * and local refer to the shell's own utilities, with alias and function shadowing
  * outside the model. Other non-default options and caller-built or mutated

@@ -58,6 +58,15 @@ interface Case {
 }
 
 describe("word facts", () => {
+  it("bounds quoted Bash array indices joined with star separately from at-sign", () => {
+    // Bash with indices 2 and 4 passes <2 4> for star and <2> <4> for at-sign.
+    expect(
+      describeWord(word('"${!a[*]}"'), { dialect: "bash" }).fields,
+    ).toEqual({ min: 1, max: 1 });
+    expect(
+      describeWord(word('"${!a[@]}"'), { dialect: "bash" }).fields,
+    ).toEqual({ min: 0, max: null });
+  });
   // Bash 5.3.9, dash 0.5.12, Zsh 5.9 and mksh R59. Bash nullglob and Zsh (N)
   // demonstrate a zero-field match. Bash IFS=2 splits the arithmetic result 123.
   const cases: readonly Case[] = [

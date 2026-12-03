@@ -10,6 +10,7 @@ import {
 } from "./describe-word.js";
 import { deepFreeze } from "./deep-freeze.js";
 import { nodeArray } from "./node-helpers.js";
+import { observedArrayNamerefs } from "./array-namerefs.js";
 import type { CommandSite } from "./enumerate-commands.js";
 import type { ResolveWordOptions, WordResolution } from "./resolve-word.js";
 
@@ -961,6 +962,10 @@ function advancePastWrapperOperands(
   let positionalSeen = 0;
   let optionsEnded = false;
   const assignmentGrammar = spec.assignmentOperands;
+  const arrayNamerefs =
+    dialect === undefined || dialect === "bash"
+      ? observedArrayNamerefs(site.node)
+      : undefined;
   const requiredPositional = spec.positionalOperandsBeforeCommand ?? 0;
   while (index < argv.length) {
     // `index < argv.length` just checked above, so this is a real element.
@@ -975,6 +980,7 @@ function advancePastWrapperOperands(
         ? singleFieldAssignmentPrefix(
             site.node.Args?.[originalIndex(index)],
             dialect,
+            arrayNamerefs,
           )
         : undefined;
     if (text === undefined) {
@@ -1494,8 +1500,12 @@ function validateInterpreterSpec(
  *
  * Wrappers can skip an assignment with a fixed scalar prefix and a quoted
  * value consisting of literal text (including escaped dollars), plain named
- * parameters, or command substitutions. Plain named parameters use the
- * field-count assumption documented in {@link describeWord}. Otherwise,
+ * parameters, or command substitutions. With an explicit Bash dialect, a
+ * plain parameter with a simple literal default and quoted arithmetic can
+ * also establish one field. Plain parameters use the field-count assumption
+ * documented in {@link describeWord}. Literal Bash declarations of namerefs
+ * to array `[@]` in the enumerated tree preserve uncertainty for those names.
+ * Otherwise,
  * four distinct cases all stop the chain immediately at that word rather than
  * falling back to any other guess:
  *
