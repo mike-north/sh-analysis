@@ -30,6 +30,7 @@ export type {
   Argv0UnresolvedReason,
   Argv0UnresolvedWord,
   EmbeddedCommandInterpreterSpec,
+  EmbeddedProgramObservation,
   ResolveArgv0Options,
   WrapperSpec,
 } from "./resolve-argv0.js";

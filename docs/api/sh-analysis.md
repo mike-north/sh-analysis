@@ -109,7 +109,7 @@ A long \*linear\* chain — `|`<!-- -->/`|&`<!-- -->/`&&`<!-- -->/`||` of any re
 
 </td><td>
 
-Follows `site`<!-- -->'s argv0 through zero or more \*transparent wrappers\* — commands modeled as locating and re-executing another command (`env FOO=1 rm -rf /`<!-- -->, `command rm`<!-- -->, `nohup rm`<!-- -->, `sudo -u x "$prog"`<!-- -->) — to the \*\*effective\*\* command word under those configured assumptions. This is not runtime lookup or a complete inventory of programs embedded in arguments.
+Follows `site`<!-- -->'s argv0 through zero or more \*transparent wrappers\* — commands modeled as locating and re-executing another command (`env FOO=1 rm -rf /`<!-- -->, `command rm`<!-- -->, `nohup rm`<!-- -->, `sudo -u x "$prog"`<!-- -->) — to the \*\*effective\*\* command word under those configured assumptions. This is not runtime lookup or a complete inventory of programs embedded in arguments. [Argv0Resolution.executable](./sh-analysis.argv0resolution.executable.md) identifies the word reached by this chain. [Argv0Resolution.embeddedProgram](./sh-analysis.argv0resolution.embeddedprogram.md) describes the interpreter's command-string operand separately, with indices into the original site.
 
 The wrapper table ([ResolveArgv0Options.transparentWrappers](./sh-analysis.resolveargv0options.transparentwrappers.md)<!-- -->, defaulting to [DEFAULT\_TRANSPARENT\_WRAPPERS](./sh-analysis.default_transparent_wrappers.md)<!-- -->) is plain data: each [WrapperSpec](./sh-analysis.wrapperspec.md) declares how to locate the word it wraps, and neither this function nor the table encodes any safety judgment about \*which\* commands are dangerous — matching [CommandSite](./sh-analysis.commandsite.md)<!-- -->'s and [resolveWord()](./sh-analysis.resolveword.md)<!-- -->'s "facts only" posture. A caller can drop a default entry (that name then resolves as an ordinary, non-transparent command) or add their own (e.g. a project's `with-retry` helper) and both directions are followed identically to any built-in entry.
 
@@ -119,7 +119,7 @@ Wrappers can skip an assignment with a fixed scalar prefix and a quoted value co
 
 2. The effective command is a shell interpreter ([DEFAULT\_EMBEDDED\_COMMAND\_INTERPRETERS](./sh-analysis.default_embedded_command_interpreters.md)<!-- -->) invoked with `-c` — `bash -c "$x"`<!-- -->, `sudo sh -ec ls` — and the command that runs is inside the string operand. The result is the same `'embedded-command'` shape `env -S` produces: the interpreter word is `chain.at(-2)` and `chainIndices.at(-1)` is the option word that selected `-c`<!-- -->. `bash script.sh`<!-- -->, `bash -e script.sh`<!-- -->, `bash -- -c` and `bash -o c` are not `-c` invocations and resolve to `bash` as before. A dynamic word in option position (`bash "$f" -c x`<!-- -->, `bash -c"$y" x`<!-- -->) is undecidable, so the interpreter stays a static `bash`<!-- -->: `static: true` then means only that the name is known, not that the command is a plain shell invocation. The `-c` string itself is never parsed.
 
-Known limits: the table models common option spellings, not a full emulation of each shell's option parser. Unusual spellings can be misclassified in either direction:
+The legacy `effective` projection keeps its common-spelling assumptions. Some unusual spellings can be misclassified in either direction:
 
 - Bash/sh single-dash long options after a short option, e.g. `bash -e -rcfile M`<!-- -->. - `ksh -c +c M`<!-- -->, or a dynamic word after `-c` that expands to an option. - mksh's selector-bearing operands in `mksh -o -c M` and `mksh -o +c M`<!-- -->. - A lone `+` before `-c`<!-- -->, e.g. `bash + -c M`<!-- -->. - Zsh grammar switches, e.g. `zsh -o shoptionletters -b -c M`<!-- -->.
 
@@ -212,7 +212,7 @@ A data-only description of one shell interpreter whose `-c` option makes the nex
 
 Only the option grammar needed to decide \*whether `-c` is an option\* is described: which options consume an operand word (so that `-o c` or `-o pipefail -c` are not misread) and where option parsing ends. Everything else about the interpreter — what its other options mean, whether a given option name is valid — is irrelevant to that decision and unmodeled; an invalid invocation that a real shell would reject is still reported conservatively, since nothing is guessed about what it would run.
 
-Option parsing ends at the first statically known word that is not an option, at `--`<!-- -->, at a lone `-`<!-- -->, or at a table-defined terminator; afterwards a word shaped like `-c` is an ordinary script operand. A dynamic word in option position leaves the question undecidable, so scanning stops and the interpreter is reported exactly as before (its own static name). In that case `static: true` means only that the interpreter's name is known; it does not mean the command is a plain shell invocation, because `bash "$f" -c x` runs `x` when `$f` is `-x`<!-- -->.
+Option parsing ends at the first statically known word that is not an option, at `--`<!-- -->, at a lone `-`<!-- -->, or at a table-defined terminator. [Argv0Resolution.embeddedProgram](./sh-analysis.argv0resolution.embeddedprogram.md) reports uncertainty when a word can change the option path. For compatibility, [Argv0Resolution.effective](./sh-analysis.argv0resolution.effective.md) assumes unlisted options take no operand and can keep the interpreter's static name when option scanning is undecidable.
 
 This shape may grow new optional fields in a \*\*minor\*\* release; existing fields' meaning never changes.
 
@@ -285,7 +285,7 @@ Description
 
 </td><td>
 
-`sh-analysis`<!-- -->'s default [EmbeddedCommandInterpreterSpec](./sh-analysis.embeddedcommandinterpreterspec.md) table: the shells whose `-c` option makes [resolveArgv0()](./sh-analysis.resolveargv0.md) report `'embedded-command'`<!-- -->. Each entry's option grammar is hand-derived from the cited manual. Basic clusters and required operands were cross-checked on Linux bash 5.2.21, dash 0.5.12, zsh 5.9, ksh93u+m 1.0.8 and mksh R59. Long-option, termination and omitted-operand cases were checked on macOS bash 5.3.9 and 3.2.57 (also `/bin/sh`<!-- -->), Apple dash-16, zsh 5.9 and ksh93u+ AJM 2012-08-01. Omitted `-o`<!-- -->/`+o` operands before another signed option were confirmed only on that ksh93u+ build, not ksh93u+m or mksh. Builds can differ: macOS's ksh93u+ differs from the cited 93u+m for `ksh -o c "echo X"`<!-- -->. The `sh` entry also models bash's long options because `sh` can be bash. Named options that change the option grammar itself (such as zsh's `shoptionletters`<!-- -->) are not interpreted; a custom table is needed for that grammar. It is data, not policy: it names no dangerous commands and a caller can replace or extend it via [ResolveArgv0Options.embeddedCommandInterpreters](./sh-analysis.resolveargv0options.embeddedcommandinterpreters.md)<!-- -->; an empty array restores the behavior in which an interpreter is an ordinary effective command.
+`sh-analysis`<!-- -->'s default [EmbeddedCommandInterpreterSpec](./sh-analysis.embeddedcommandinterpreterspec.md) table: the shells whose `-c` option makes [resolveArgv0()](./sh-analysis.resolveargv0.md) report `'embedded-command'`<!-- -->. Each entry's option grammar is hand-derived from the cited manual. Basic clusters and required operands were cross-checked on Linux bash 5.2.21, dash 0.5.12, zsh 5.9, ksh93u+m 1.0.8 and mksh R59. Long-option, termination and omitted-operand cases were checked on macOS bash 5.3.9 and 3.2.57 (also `/bin/sh`<!-- -->), Apple dash-16, zsh 5.9 and ksh93u+ AJM 2012-08-01. Omitted `-o`<!-- -->/`+o` operands before another signed option were confirmed only on that ksh93u+ build, not ksh93u+m or mksh. Builds can differ: macOS's ksh93u+ differs from the cited 93u+m for `ksh -o c "echo X"`<!-- -->. The `sh` entry also models bash's long options because `sh` can be bash. Known grammar differences, such as zsh's alternate short option letters or Bash long options after short options, can leave the option path unknown. This is data that describes interpreter assumptions: it names no dangerous commands and a caller can replace or extend it via [ResolveArgv0Options.embeddedCommandInterpreters](./sh-analysis.resolveargv0options.embeddedcommandinterpreters.md)<!-- -->; an empty array restores the behavior in which an interpreter is an ordinary effective command.
 
 Frozen, including each entry and its arrays.
 
@@ -353,6 +353,15 @@ A single frame of the path from the root of the tree down to a [CommandSite](./s
 A `Block` grouping (`{ ...; }`<!-- -->) and a `TimeClause` (`time cmd`<!-- -->) are deliberately transparent — grouping and timing a command doesn't change how it's reached, so no frame is added for either.
 
 A future \*\*minor\*\* release may add a `kind` for a newly modeled construct. Include a `default` case in a `switch` over `.kind` to handle future variants.
+
+</td></tr>
+<tr><td>
+
+[EmbeddedProgramObservation](./sh-analysis.embeddedprogramobservation.md)
+
+</td><td>
+
+The interpreter's command-string operand under the configured option grammar. The observation describes argument roles. Program text and execution are independent of whether those roles are known.
 
 </td></tr>
 <tr><td>

@@ -68,6 +68,9 @@ describe("utility assignment operands", () => {
         { static: true, text: "rm" },
       ],
       effective: { static: true, text: "rm" },
+      executable: { static: true, text: "rm" },
+      executableIndex: 2,
+      embeddedProgram: { state: "absent" },
       assignmentsSkipped: 1,
     });
   });

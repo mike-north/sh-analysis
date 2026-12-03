@@ -101,4 +101,55 @@ For a resolved effective command, its original argument words start after the la
 The last element of [Argv0Resolution.chain](./sh-analysis.argv0resolution.chain.md) — the effective command, or, if resolution hit a statically-unknowable word anywhere along the chain (an expansion, a glob, an unrecognized flag, an embedded-command operand, …), that unknowable result itself. A `static: false` word of unknown role stops the chain. When one is reached (whether at argv0, several wrappers deep, or synthesized by `resolveArgv0` itself for an unrecognized flag), it becomes `effective`<!-- -->. This makes `sudo -u x "$prog"` report an unknowable effective command rather than silently treating `sudo` itself as the answer, and makes `sudo -D /tmp rm x` (an unrecognized `sudo` flag) report `'unknown-flag'` rather than misreporting `rm` — or, worse, `/tmp` — as the effective command.
 
 </td></tr>
+<tr><td>
+
+[embeddedProgram](./sh-analysis.argv0resolution.embeddedprogram.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+[EmbeddedProgramObservation](./sh-analysis.embeddedprogramobservation.md)
+
+</td><td>
+
+Whether a configured interpreter selects a program operand. Observed indices address [CommandSite.argv](./sh-analysis.commandsite.argv.md) and the aligned syntax words. For a dialect-free site, use `site.argv[payloadIndex]` for word resolution.
+
+</td></tr>
+<tr><td>
+
+[executable](./sh-analysis.argv0resolution.executable.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+[Argv0ChainWord](./sh-analysis.argv0chainword.md)
+
+</td><td>
+
+The executable word reached through the wrapper chain, independent of interpreter operands. It retains a failure if the chain stops without identifying the executable, as with a dynamic argv0 or `env -S`<!-- -->.
+
+</td></tr>
+<tr><td>
+
+[executableIndex](./sh-analysis.argv0resolution.executableindex.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+number
+
+</td><td>
+
+Index into the original [CommandSite.argv](./sh-analysis.commandsite.argv.md) for [Argv0Resolution.executable](./sh-analysis.argv0resolution.executable.md)<!-- -->. For a synthesized failure this points to the word where resolution stopped.
+
+</td></tr>
 </tbody></table>

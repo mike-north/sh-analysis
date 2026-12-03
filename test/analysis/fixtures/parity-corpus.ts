@@ -190,10 +190,15 @@ export function parityCorpus(): readonly ScriptCase[] {
 export interface ParityAnalyzer {
   readonly resolveWord: typeof analysis.resolveWord;
   readonly enumerateCommands: typeof analysis.enumerateCommands;
-  readonly resolveArgv0: typeof analysis.resolveArgv0;
+  readonly resolveArgv0: (
+    site: analysis.CommandSite,
+  ) => Pick<
+    analysis.Argv0Resolution,
+    "chain" | "chainIndices" | "effective" | "assignmentsSkipped"
+  >;
 }
 
-/** Capture the full observations over a single parse shared by all operations. */
+/** Capture the baseline fields over a single parse shared by all operations. */
 export function observeParity(analyzer: ParityAnalyzer, script: ScriptCase) {
   const file = parseSync(script.source, { Variant: script.variant });
   if (script.emptyArgument !== undefined) {
@@ -215,6 +220,10 @@ export function observeParity(analyzer: ParityAnalyzer, script: ScriptCase) {
       parityOptions.map((options) => analyzer.resolveWord(word, options)),
     ),
     inventory,
-    argv0: inventory.commands.map((site) => analyzer.resolveArgv0(site)),
+    argv0: inventory.commands.map((site) => {
+      const { chain, chainIndices, effective, assignmentsSkipped } =
+        analyzer.resolveArgv0(site);
+      return { chain, chainIndices, effective, assignmentsSkipped };
+    }),
   };
 }

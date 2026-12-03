@@ -24,6 +24,18 @@ if (frame.kind === "function") {
 expectType<FlagsArithm>(inventory.uncertainties[0].node);
 expectType<"opaque-zsh-subscript">(inventory.uncertainties[0].reason);
 expectType<Argv0Resolution>(analysis.resolveArgv0(inventory.commands[0]));
+const { executable, executableIndex, embeddedProgram } = analysis.resolveArgv0(
+  inventory.commands[0],
+);
+expectType<analysis.Argv0ChainWord>(executable);
+expectType<number>(executableIndex);
+expectType<analysis.EmbeddedProgramObservation>(embeddedProgram);
+if (embeddedProgram.state === "observed") {
+  expectType<string>(embeddedProgram.interpreter);
+  expectType<number>(embeddedProgram.selectorIndex);
+  expectType<number>(embeddedProgram.payloadIndex);
+  expectType<analysis.WordFacts | undefined>(embeddedProgram.payloadFacts);
+}
 expectType<WordResolution>(
   analysis.resolveWord({ Type: "Word", Parts: null } satisfies Word, {
     filenameGeneration: false,
