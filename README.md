@@ -53,7 +53,7 @@ npm install sh-analysis sh-ast
 ```
 
 You parse with `sh-ast` and analyse with `sh-analysis`, so install both. `sh-analysis` depends on
-`sh-ast` `^0.15.0`.
+`sh-ast` `^0.16.0`.
 
 ## Requirements
 
