@@ -68,6 +68,13 @@ function enumerate(src: string, dialect?: number): readonly CommandSite[] {
   return enumerateCommands(file).commands;
 }
 
+it("enumerates past a declaration with deep arithmetic in a brace word", () => {
+  const source = "declare {a,b$((1" + "+1".repeat(600) + "))}\nprintf ok";
+  expect(enumerate(source).map(({ argv0 }) => argv0)).toEqual([
+    { static: true, text: "printf" },
+  ]);
+});
+
 /** Finds the (unique) site whose `CallExpr` source text is exactly `text`. */
 function siteFor(
   sites: readonly CommandSite[],

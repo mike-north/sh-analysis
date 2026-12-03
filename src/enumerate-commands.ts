@@ -13,6 +13,7 @@ import type {
 } from "sh-ast";
 import { isSyntaxNode, nodeArray } from "./node-helpers.js";
 import { commandWordFacts } from "./describe-word.js";
+import { collectArrayNamerefs, recordArrayNamerefs } from "./array-namerefs.js";
 import type { WordFacts } from "./describe-word.js";
 import { resolveWord } from "./resolve-word.js";
 import type { ResolveWordOptions, WordResolution } from "./resolve-word.js";
@@ -149,6 +150,7 @@ export interface EnumerateCommandsOptions {
 /** Carries the selected dialect through nested traversal. */
 interface InventoryTraversal extends CommandInventory {
   readonly dialect: ResolveWordOptions["dialect"];
+  readonly arrayNamerefs: Set<string>;
 }
 
 /**
@@ -526,6 +528,7 @@ function visitCommand(
 ): void {
   switch (cmd.Type) {
     case "CallExpr": {
+      collectArrayNamerefs(cmd, inventory.arrayNamerefs);
       scanForHiddenCommands(cmd.Assigns, context, inventory, depth);
       scanForHiddenCommands(cmd.Args, context, inventory, depth);
       // Argument positions carry command-line meaning. A nil pointer is an
@@ -650,6 +653,7 @@ function visitCommand(
       return;
     }
     case "DeclClause":
+      collectArrayNamerefs(cmd, inventory.arrayNamerefs);
       scanForHiddenCommands(cmd.Args, context, inventory, depth);
       return;
     case "LetClause":
@@ -736,6 +740,7 @@ export function enumerateCommands(
     commands: [],
     uncertainties: [],
     dialect: options?.dialect,
+    arrayNamerefs: new Set(),
   };
   if (root.Type === "File") {
     visitStmtList(nodeArray(root.Stmts), [], inventory, 0);
@@ -748,6 +753,10 @@ export function enumerateCommands(
     .map((site) => ({ site, offset: nodePos(site.node).Offset }))
     .sort((a, b) => a.offset - b.offset)
     .map(({ site }) => site);
+  if (inventory.arrayNamerefs.size > 0) {
+    for (const site of inventory.commands)
+      recordArrayNamerefs(site.node, inventory.arrayNamerefs);
+  }
   return {
     commands: inventory.commands,
     uncertainties: inventory.uncertainties,
