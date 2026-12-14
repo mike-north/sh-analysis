@@ -1,6 +1,11 @@
 /** Locates initial command words in utilities that assemble their own invocations. */
 import { deepFreeze } from "./deep-freeze.js";
 import {
+  PACKAGE_RUNNER_LAUNCHERS,
+  PACKAGE_RUNNER_GRAMMARS,
+  scanPackageRunner,
+} from "./package-runners.js";
+import {
   matchShortFlagCluster,
   prepareArgv0Resolution,
 } from "./resolve-argv0.js";
@@ -18,6 +23,8 @@ import type { CommandSite } from "./enumerate-commands.js";
  */
 export type CommandLauncherSpec = {
   readonly names: readonly string[];
+  /** Literal subcommand words in order. Package runners may read options before these words. */
+  readonly subcommands?: readonly string[];
 } & (
   | {
       /** getopt-style options followed by a utility and its initial arguments. */
@@ -41,11 +48,26 @@ export type CommandLauncherSpec = {
       /** Primaries terminated by `;` or a `+` immediately following the `{}` argument. */
       readonly batchActions?: readonly string[];
     }
+  | {
+      /** Package-runner options and command operand semantics. */
+      readonly kind: "package-runner";
+      /** Documented runner grammar, shared by equivalent executable and subcommand forms. */
+      readonly grammar:
+        | "npx"
+        | "npm-exec"
+        | "pnpm-exec"
+        | "pnpm-dlx"
+        | "yarn-exec"
+        | "yarn-dlx"
+        | "bunx"
+        | "uv-tool-run";
+    }
 );
 
 /**
  * Frozen launcher grammars for POSIX, GNU findutils and common BSD `xargs`
- * option spellings, and GNU/POSIX `find` execution primaries.
+ * option spellings, GNU/POSIX `find` execution primaries, and JavaScript and
+ * Python package runners.
  * @public
  */
 export const DEFAULT_COMMAND_LAUNCHERS: readonly CommandLauncherSpec[] =
@@ -98,6 +120,7 @@ export const DEFAULT_COMMAND_LAUNCHERS: readonly CommandLauncherSpec[] =
       execActions: ["-ok", "-okdir"],
       batchActions: ["-exec", "-execdir"],
     },
+    ...PACKAGE_RUNNER_LAUNCHERS,
   ]);
 
 /** Options for locating launches and following wrappers in their initial words. @public */
@@ -114,7 +137,9 @@ export type CommandLaunchUnknownReason =
   | "missing-command"
   | "missing-terminator"
   | "multiple-placeholders"
-  | "replacement-string";
+  | "replacement-string"
+  | "package-bin"
+  | "embedded-command";
 
 /**
  * A command template selected by a launcher, a default utility, or an uncertain boundary.
@@ -126,6 +151,12 @@ export type CommandLaunch = {
   readonly launcher: string;
   /** Position of the launcher word, after any outer wrappers. */
   readonly launcherIndex: number;
+  /**
+   * Source indices of package-runner command words, in invocation order, when
+   * their positions are known. The first index may refer to a package or versioned
+   * command operand. See `initialArgv0` for the resolved command name when located.
+   */
+  readonly argvIndices?: readonly number[];
 } & (
   | {
       readonly state: "located";
@@ -156,19 +187,22 @@ export type CommandLaunch = {
 );
 
 /** A launcher scan uses filtered argv indices until it attaches source provenance. */
-type LaunchBoundary =
+export type LaunchBoundary =
   | {
       readonly state: "located";
       readonly commandIndex: number;
       readonly endIndex?: number;
       /** First word after the utility known to contain the input replacement string. */
       readonly replacementIndex?: number;
+      readonly argvIndices?: readonly number[];
+      readonly commandText?: string;
     }
   | { readonly state: "default"; readonly command: string }
   | {
       readonly state: "unknown";
       readonly reason: CommandLaunchUnknownReason;
       readonly atIndex: number;
+      readonly argvIndices?: readonly number[];
     };
 
 type PreparedArgv = ReturnType<typeof prepareArgv0Resolution>;
@@ -544,14 +578,25 @@ function validateLaunchers(table: unknown): void {
       entry === null ||
       typeof entry !== "object" ||
       !("kind" in entry) ||
-      (entry.kind !== "options" && entry.kind !== "find")
+      (entry.kind !== "options" &&
+        entry.kind !== "find" &&
+        entry.kind !== "package-runner")
     ) {
-      throw new TypeError(`${context} must declare an options or find grammar`);
+      throw new TypeError(`${context} must declare a launcher kind`);
     }
     const fields =
       entry.kind === "options"
-        ? ["names", "noArgFlags", "argFlags", "optionalArgFlags", "stopFlags"]
-        : ["names", "execActions", "batchActions"];
+        ? [
+            "names",
+            "subcommands",
+            "noArgFlags",
+            "argFlags",
+            "optionalArgFlags",
+            "stopFlags",
+          ]
+        : entry.kind === "find"
+          ? ["names", "subcommands", "execActions", "batchActions"]
+          : ["names", "subcommands"];
     for (const field of fields) {
       const value: unknown = Reflect.get(entry, field);
       if (value === undefined && field !== "names" && field !== "execActions")
@@ -568,6 +613,16 @@ function validateLaunchers(table: unknown): void {
         );
       }
     }
+    if (entry.kind === "package-runner") {
+      const grammar: unknown = Reflect.get(entry, "grammar");
+      if (
+        typeof grammar !== "string" ||
+        !Object.hasOwn(PACKAGE_RUNNER_GRAMMARS, grammar)
+      )
+        throw new TypeError(
+          `${context}.grammar must name a package-runner grammar`,
+        );
+    }
     const defaultCommand: unknown = Reflect.get(entry, "defaultCommand");
     if (
       entry.kind === "options" &&
@@ -579,6 +634,26 @@ function validateLaunchers(table: unknown): void {
       );
     }
   }
+}
+
+/** Tries a named grammar after any literal subcommands that select it. */
+function scanLauncher(
+  args: PreparedArgv,
+  start: number,
+  spec: CommandLauncherSpec,
+): readonly LaunchBoundary[] | undefined {
+  if (spec.kind === "package-runner")
+    return scanPackageRunner(args, start, spec);
+  for (const selector of spec.subcommands ?? []) {
+    const word = args.argv.at(start);
+    if (word === undefined || !couldEqual(args, start, selector))
+      return undefined;
+    if (!word.static) return [unknown("dynamic-word", start)];
+    start++;
+  }
+  return spec.kind === "options"
+    ? scanOptions(args, start, spec)
+    : scanFind(args, start, spec);
 }
 
 /**
@@ -597,6 +672,9 @@ function validateLaunchers(table: unknown): void {
  * input-dependent, since implementations such as BusyBox apply replacement to
  * that word as well as to arguments. It retains possible replacement when
  * batching options have implementation-dependent precedence.
+ * Package-runner projections retain source indices even when runner options
+ * are interspersed with command arguments. Package metadata and embedded
+ * command strings can leave the selected binary unknown.
  *
  * @throws TypeError for a malformed launcher table or a site with empty argv.
  * @throws `ShAnalyzeInvalidWrapperSpecError` for a malformed
@@ -614,31 +692,44 @@ export function resolveCommandLaunches(
   const outer = args.resolve();
   if (!outer.effective.static) return [];
   const launcher = outer.effective.text;
-  const spec =
-    specs.find(({ names }) => names.includes(launcher)) ??
-    (launcher.startsWith("/")
-      ? specs.find(({ names }) =>
-          names.includes(launcher.slice(launcher.lastIndexOf("/") + 1)),
-        )
-      : undefined);
-  if (spec === undefined) return [];
   const launcherIndex = outer.chainIndices[outer.chainIndices.length - 1];
   const start =
     args.argv.findIndex(
       (_, index) => args.originalIndex(index) === launcherIndex,
     ) + 1;
-  const launches =
-    spec.kind === "options"
-      ? scanOptions(args, start, spec)
-      : scanFind(args, start, spec);
+  const exact = specs.filter(({ names }) => names.includes(launcher));
+  const candidates =
+    exact.length > 0 || !launcher.startsWith("/")
+      ? exact
+      : specs.filter(({ names }) =>
+          names.includes(launcher.slice(launcher.lastIndexOf("/") + 1)),
+        );
+  for (const spec of candidates) {
+    const launches = scanLauncher(args, start, spec);
+    if (launches !== undefined)
+      return attachProvenance(args, launcher, launcherIndex, launches);
+  }
+  return [];
+}
+
+/** Converts filtered launch positions back to the coordinates of the original site. */
+function attachProvenance(
+  args: PreparedArgv,
+  launcher: string,
+  launcherIndex: number,
+  launches: readonly LaunchBoundary[],
+): readonly CommandLaunch[] {
   return launches.map((launch) => {
     const base = { launcher, launcherIndex };
     if (launch.state === "default") return { ...base, ...launch };
+    const argvIndices = launch.argvIndices?.map(args.originalIndex);
     if (launch.state === "unknown")
       return {
         ...base,
-        ...launch,
+        state: "unknown",
+        reason: launch.reason,
         atIndex: args.originalIndex(launch.atIndex),
+        ...(argvIndices === undefined ? {} : { argvIndices }),
       };
     return {
       ...base,
@@ -647,11 +738,15 @@ export function resolveCommandLaunches(
       ...(launch.endIndex === undefined
         ? {}
         : { endIndex: args.originalIndex(launch.endIndex) }),
-      initialArgv0: args.resolve(
-        launch.commandIndex,
-        launch.endIndex,
-        launch.replacementIndex,
-      ),
+      ...(argvIndices === undefined ? {} : { argvIndices }),
+      initialArgv0:
+        launch.argvIndices === undefined
+          ? args.resolve(
+              launch.commandIndex,
+              launch.endIndex,
+              launch.replacementIndex,
+            )
+          : args.resolveProjection(launch.argvIndices, launch.commandText),
     };
   });
 }

@@ -1613,6 +1613,10 @@ export function prepareArgv0Resolution(
     end?: number,
     replacementIndex?: number,
   ) => Argv0Resolution;
+  readonly resolveProjection: (
+    indices: readonly number[],
+    commandText?: string,
+  ) => Argv0Resolution;
 } {
   if (site.argv.length === 0) {
     throw new TypeError(
@@ -1703,6 +1707,21 @@ export function prepareArgv0Resolution(
         replacementIndex === undefined || end === argv.length
           ? replacementIndex
           : replacementIndex - start,
+      ),
+    resolveProjection: (projection, commandText) =>
+      resolveArgv0Range(
+        site,
+        projection.map((index, position) =>
+          position === 0 && commandText !== undefined
+            ? { static: true, text: commandText }
+            : argv[index],
+        ),
+        0,
+        (index) => originalIndex(projection[index]),
+        false,
+        dialect,
+        wrappers,
+        interpreters,
       ),
   };
 }

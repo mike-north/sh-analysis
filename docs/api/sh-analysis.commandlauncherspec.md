@@ -11,6 +11,7 @@ Describes where an argument launcher takes its command words from. Names match e
 ```typescript
 export type CommandLauncherSpec = {
   readonly names: readonly string[];
+  readonly subcommands?: readonly string[];
 } & (
   | {
       readonly kind: "options";
@@ -24,6 +25,18 @@ export type CommandLauncherSpec = {
       readonly kind: "find";
       readonly execActions: readonly string[];
       readonly batchActions?: readonly string[];
+    }
+  | {
+      readonly kind: "package-runner";
+      readonly grammar:
+        | "npx"
+        | "npm-exec"
+        | "pnpm-exec"
+        | "pnpm-dlx"
+        | "yarn-exec"
+        | "yarn-dlx"
+        | "bunx"
+        | "uv-tool-run";
     }
 );
 ```

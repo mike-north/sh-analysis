@@ -76,6 +76,7 @@ export interface CommandInventory {
 export type CommandLaunch = {
     readonly launcher: string;
     readonly launcherIndex: number;
+    readonly argvIndices?: readonly number[];
 } & ({
     readonly state: "located";
     readonly commandIndex: number;
@@ -93,6 +94,7 @@ export type CommandLaunch = {
 // @public
 export type CommandLauncherSpec = {
     readonly names: readonly string[];
+    readonly subcommands?: readonly string[];
 } & ({
     readonly kind: "options";
     readonly noArgFlags?: readonly string[];
@@ -104,10 +106,13 @@ export type CommandLauncherSpec = {
     readonly kind: "find";
     readonly execActions: readonly string[];
     readonly batchActions?: readonly string[];
+} | {
+    readonly kind: "package-runner";
+    readonly grammar: "npx" | "npm-exec" | "pnpm-exec" | "pnpm-dlx" | "yarn-exec" | "yarn-dlx" | "bunx" | "uv-tool-run";
 });
 
 // @public
-export type CommandLaunchUnknownReason = "dynamic-word" | "unknown-option" | "missing-operand" | "missing-command" | "missing-terminator" | "multiple-placeholders" | "replacement-string";
+export type CommandLaunchUnknownReason = "dynamic-word" | "unknown-option" | "missing-operand" | "missing-command" | "missing-terminator" | "multiple-placeholders" | "replacement-string" | "package-bin" | "embedded-command";
 
 // @public
 export interface CommandSite {

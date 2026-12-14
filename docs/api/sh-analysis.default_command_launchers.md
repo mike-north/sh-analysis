@@ -4,7 +4,7 @@
 
 ## DEFAULT\_COMMAND\_LAUNCHERS variable
 
-Frozen launcher grammars for POSIX, GNU findutils and common BSD `xargs` option spellings, and GNU/POSIX `find` execution primaries.
+Frozen launcher grammars for POSIX, GNU findutils and common BSD `xargs` option spellings, GNU/POSIX `find` execution primaries, and JavaScript and Python package runners.
 
 **Signature:**
 
