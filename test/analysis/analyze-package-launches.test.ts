@@ -15,6 +15,7 @@
  * @see https://github.com/oven-sh/bun/blob/bun-v1.4.5/src/runtime/cli/bunx_command.rs
  * @see https://docs.astral.sh/uv/guides/tools/
  * @see https://docs.astral.sh/uv/reference/cli/#uv-tool-run
+ * @see https://github.com/astral-sh/uv/blob/0.13.15/crates/uv-tool-commands/src/run.rs#L161-L242
  * @see https://github.com/astral-sh/uv/blob/main/crates/uv-tool-commands/src/run.rs
  */
 import { describe, expect, it } from "vitest";
@@ -184,6 +185,11 @@ describe("package-runner launch arguments", () => {
     ["uvx 'mypy[reports]>=1.13.0' check", "mypy", [1, 2]],
     ["uvx python3 --version", "python", [1, 2]],
     ["uvx --from ruff ruff@0.8.0", "ruff@0.8.0", [3]],
+    ["uvx app.py@latest --help", "app.py", [1, 2]],
+    ["uvx --from app-py app.py --help", "app.py", [3, 4]],
+    ["uvx --from ruff ruff --from app.py", "ruff", [3, 4, 5]],
+    ["uvx --from git+https://example.test/repo.py tool --help", "tool", [3, 4]],
+    ["uv tool run -- ruff --version", "ruff", [4, 5]],
   ])(
     "projects the executable and source indices in %s",
     (source, program, argvIndices) => {
@@ -254,6 +260,8 @@ describe("package-runner launch arguments", () => {
     ["yarn dlx -p pkg @scope/tool@next argument", 4, [4, 5], "tool"],
     ["bun x https://example.test/tool.tgz argument", 2, [2, 3]],
     ["uvx git+https://example.test/tool.git argument", 1, [1, 2]],
+    ["uvx ./app.py --help", 1, [1, 2]],
+    ["uvx --from ./app.py tool --help", 2, [3, 4]],
     ["uvx python3.14t --version", 1, [1, 2]],
   ] as const)(
     "keeps the operand provenance in %s",
@@ -312,6 +320,14 @@ describe("package-runner grammar boundaries", () => {
     "uvx --help ruff",
     "uvx --version",
     "uv --version",
+    "uvx app.py --help",
+    "uv tool run app.py --help",
+    "uvx App.PYW --help",
+    "uvx --from app.py tool --help",
+    "uv tool run --from=app.py tool --help",
+    "uvx --from app.py --from python python --version",
+    "uv -- tool run ruff",
+    "uv tool -- run ruff",
     "uv tool run --help ruff",
     "uv tool run --version",
     "uv tool run",

@@ -51,6 +51,7 @@ function spellings(list: string): readonly string[] {
  * value-taking shorthands. nopt treats other bare long keys as Boolean and
  * keeps an attached value in the option word. Known short shorthands supply
  * the letters available to the short-cluster parser.
+ * npm 12 rejects unknown config flags with `EUNKNOWNCONFIG`.
  *
  * @see https://github.com/npm/cli/blob/v12.2.2/workspaces/config/lib/definitions/definitions.js
  * @see https://github.com/npm/cli/blob/v12.2.2/workspaces/config/lib/definitions/index.js
@@ -94,6 +95,7 @@ const npxOptions: OptionPhase = {
  * `exec`, up to the utility word. Some pnpm 11 releases treat `-r` after
  * `exec` as the utility. The arities count separate words, so `--color`
  * and `--link-workspace-packages` can carry a value only when attached.
+ * The standalone `pnx` alias selects dlx. `pnpm pnx` uses script or executable lookup.
  *
  * @see https://pnpm.io/pnpm-cli
  * @see https://pnpm.io/cli/recursive
@@ -280,7 +282,7 @@ export const PACKAGE_RUNNER_GRAMMARS = deepFreeze({
     packageFlags: ["-p", "--package"],
   },
   "uv-tool-run": {
-    leading: uvGlobals,
+    leading: { ...uvGlobals, separator: "stop" },
     options: uvOptions,
     operand: "uv",
     packageFlags: ["--from"],
@@ -362,6 +364,7 @@ interface RunnerState {
   index: number;
   literal: boolean;
   explicitPackage: boolean;
+  uvSource: { readonly text: string; readonly index: number } | undefined;
   shellMode: boolean;
   callIndex: number | undefined;
   readonly info: Map<string, boolean>;
@@ -671,8 +674,15 @@ function readOptions(
     ) {
       state.callIndex = value === "" ? undefined : index;
     }
-    if (negation === undefined && grammar.packageFlags?.includes(matchName))
+    if (negation === undefined && grammar.packageFlags?.includes(matchName)) {
+      if (grammar.operand === "uv") {
+        // uv's --from selects exactly one package request.
+        if (state.explicitPackage) return "stop";
+        state.uvSource =
+          value === undefined ? undefined : { text: value, index: state.index };
+      }
       state.explicitPackage = true;
+    }
     if (shellMode && grammar.shellModeFlags === true)
       state.shellMode =
         option.unknownValue ||
@@ -684,6 +694,24 @@ function readOptions(
 
 /** A portable shell atom can identify one command without parsing an embedded program. */
 const shellAtom = /^[a-z\d_./@%+:-]+$/i;
+
+/**
+ * uv rejects bare Python script names as package requests. A path with the
+ * same extension may name a local package directory, which needs filesystem
+ * information to distinguish from a script. Git requirements may also end
+ * in a script extension.
+ *
+ * @see https://github.com/astral-sh/uv/blob/0.13.15/crates/uv-tool-commands/src/run.rs#L161-L242
+ */
+function uvScriptRequest(
+  text: string,
+): "script" | "possible-script" | undefined {
+  if (!/\.pyw?(?:[/\\]\.?)*$/i.test(text)) return undefined;
+  if (/^[a-z\d][a-z\d_.-]*\.pyw?$/i.test(text)) return "script";
+  if (/^(?:[a-z\d][a-z\d_.-]*(?:\[[^\]]*\])?\s*@\s*)?git\+/i.test(text))
+    return undefined;
+  return "possible-script";
+}
 
 /**
  * An implicit uv request names a tool through a requirement or an interpreter
@@ -709,7 +737,7 @@ function commandBoundary(
   state: RunnerState,
   grammar: RunnerGrammar,
   argvIndices: readonly number[],
-): LaunchBoundary {
+): LaunchBoundary | undefined {
   const [commandIndex] = argvIndices;
   const word = args.argv[commandIndex];
   if (!args.isSingleField(commandIndex))
@@ -756,15 +784,27 @@ function commandBoundary(
         argvIndices,
       };
   }
-  if (grammar.operand === "uv" && word.static && !state.explicitPackage) {
-    commandText = uvCommand(word.text);
-    if (commandText === undefined)
-      return {
-        state: "unknown",
-        reason: "package-bin",
-        atIndex: commandIndex,
-        argvIndices,
-      };
+  if (grammar.operand === "uv") {
+    const request = state.explicitPackage
+      ? state.uvSource
+      : word.static
+        ? { text: word.text, index: commandIndex }
+        : undefined;
+    if (request !== undefined) {
+      const script = uvScriptRequest(request.text);
+      if (script === "script") return undefined;
+      if (!state.explicitPackage) commandText = uvCommand(request.text);
+      if (
+        script === "possible-script" ||
+        (!state.explicitPackage && commandText === undefined)
+      )
+        return {
+          state: "unknown",
+          reason: "package-bin",
+          atIndex: request.index,
+          argvIndices,
+        };
+    }
   }
   return {
     state: "located",
@@ -856,6 +896,7 @@ export function scanPackageRunner(
           : undefined,
     literal: false,
     explicitPackage: false,
+    uvSource: undefined,
     shellMode: false,
     callIndex: undefined,
     info: new Map(),
@@ -901,8 +942,10 @@ export function scanPackageRunner(
     ];
   for (let index = state.index; index < args.argv.length; index++)
     argvIndices.push(index);
-  if (argvIndices.length > 0)
-    return [commandBoundary(args, state, grammar, argvIndices)];
+  if (argvIndices.length > 0) {
+    const launch = commandBoundary(args, state, grammar, argvIndices);
+    return launch === undefined ? [] : [launch];
+  }
   // npm exec may start a configured interactive shell when no command was supplied.
   return state.npm === undefined
     ? []
