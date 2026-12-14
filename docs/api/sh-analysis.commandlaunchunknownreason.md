@@ -16,5 +16,7 @@ export type CommandLaunchUnknownReason =
   | "missing-command"
   | "missing-terminator"
   | "multiple-placeholders"
-  | "replacement-string";
+  | "replacement-string"
+  | "package-bin"
+  | "embedded-command";
 ```

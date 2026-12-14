@@ -134,7 +134,7 @@ Known limits: the table models common option spellings, not a full emulation of 
 
 Observes the command templates of a site's effective argument launcher, in source order. Uses [resolveArgv0()](./sh-analysis.resolveargv0.md) assumptions for both the outer site and the initial words of each launch. Launch templates model executable lookup, which excludes shell builtin wrappers. A site with no recognized effective launcher or no launch action yields an empty list. An undecidable launcher option or clause boundary yields an unknown observation after any earlier located actions.
 
-The default option grammar covers full GNU long option names, short clusters and BSD operand-taking extensions. The find grammar covers GNU/POSIX primary arities. Analysis describes argv boundaries without validating option values, modeling launcher input, or predicting which expression branches execute. The `xargs` model treats a utility word containing a replacement string as input-dependent, since implementations such as BusyBox apply replacement to that word as well as to arguments. It retains possible replacement when batching options have implementation-dependent precedence.
+The default option grammar covers full GNU long option names, short clusters and BSD operand-taking extensions. The find grammar covers GNU/POSIX primary arities. Analysis describes argv boundaries without validating option values, modeling launcher input, or predicting which expression branches execute. The `xargs` model treats a utility word containing a replacement string as input-dependent, since implementations such as BusyBox apply replacement to that word as well as to arguments. It retains possible replacement when batching options have implementation-dependent precedence. Package-runner projections retain source indices even when runner options are interspersed with command arguments. Package metadata and embedded command strings can leave the selected binary unknown. For a package runner selected by a subcommand, leading option uncertainty requires literal evidence of the launch subcommand.
 
 </td></tr>
 <tr><td>
@@ -305,7 +305,7 @@ Description
 
 </td><td>
 
-Frozen launcher grammars for POSIX, GNU findutils and common BSD `xargs` option spellings, and GNU/POSIX `find` execution primaries.
+Frozen launcher grammars for POSIX, GNU findutils and common BSD `xargs` option spellings, GNU/POSIX `find` execution primaries, and JavaScript and Python package runners. The `pnpm exec` grammar follows pnpm 12, which reads pnpm options before or after `exec` up to the utility word. Some pnpm 11 releases treat `-r` after `exec` as the utility. The `yarn exec` grammar follows Yarn Berry, which forwards a `--` after the command as an argument. Yarn Classic strips it. The npm grammar retains npm 11's option abbreviations, which npm 12 rejects.
 
 </td></tr>
 <tr><td>

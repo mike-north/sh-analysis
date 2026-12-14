@@ -12,6 +12,7 @@ A command template selected by a launcher, a default utility, or an uncertain bo
 export type CommandLaunch = {
   readonly launcher: string;
   readonly launcherIndex: number;
+  readonly argvIndices?: readonly number[];
 } & (
   | {
       readonly state: "located";

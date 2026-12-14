@@ -218,7 +218,7 @@ The default wrappers are `command`, `exec`, `env`, `nohup`, `nice`, `time`, `tim
 (`DEFAULT_TRANSPARENT_WRAPPERS`). The table is frozen. Pass a replacement `transparentWrappers`
 array to add or drop entries, or an empty array to disable wrapper following.
 
-### Find commands launched by `xargs` and `find`
+### Find commands launched by utilities and package runners
 
 `resolveCommandLaunches(site)` reports initial command words at a site, including when a
 transparent wrapper leads to the launcher. `xargs` assembles invocations from those words and
@@ -254,8 +254,18 @@ Bare `xargs` reports `state: 'default'` with `command: 'echo'`. When an expansio
 option obscures a boundary, the observation reports `state: 'unknown'` with a reason and the
 relevant word's index. A site can yield several launches, as with two `find -exec` clauses.
 The frozen `DEFAULT_COMMAND_LAUNCHERS` table covers POSIX and common GNU/BSD `xargs` options and
-the `find` primaries `-exec`, `-execdir`, `-ok` and `-okdir`. Pass `commandLaunchers` to replace
-the table, or `[]` to disable launcher recognition.
+the `find` primaries `-exec`, `-execdir`, `-ok` and `-okdir`. It also covers `npx`, `npm exec`
+(`npm x`), `pnpm exec`, `pnpm dlx`, `yarn exec`, `yarn dlx`, `bunx` (`bun x`), and
+`uvx` (`uv tool run`). Pass `commandLaunchers` to replace the table, or `[]` to disable
+launcher recognition. A launcher entry can use `subcommands` to require a sequence of literal
+selector words.
+
+Package-runner launches expose `argvIndices` when the source command and argument positions are
+known. For `npm exec tsc --package=typescript -- --help`, they point to `tsc` and `--help`.
+Read `initialArgv0.effective` for the resolved executable, such as `ruff` for
+`uvx ruff@0.8.0 check`. A package operand such as `npx pkg@1.2` yields
+`state: "unknown"` and `reason: "package-bin"` because selecting its executable requires
+package metadata. The source indices remain available when that metadata is the only unknown.
 
 ### Spot interpreters that run embedded code
 
