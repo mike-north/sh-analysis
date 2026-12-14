@@ -1,5 +1,19 @@
 # sh-analysis
 
+## 0.5.0
+
+### Minor Changes
+
+- [#35](https://github.com/mike-north/sh-analysis/pull/35) [`7b1be92`](https://github.com/mike-north/sh-analysis/commit/7b1be92c0ca2e1497b6ca4680579efe369fcaa55) Thanks [@mike-north-bot](https://github.com/mike-north-bot)! - Add `resolveCommandLaunches` to locate the initial commands launched by `xargs` and `find`, with source indices, wrapper resolution and explicit uncertainty.
+
+### Patch Changes
+
+- [#34](https://github.com/mike-north/sh-analysis/pull/34) [`91803d8`](https://github.com/mike-north/sh-analysis/commit/91803d8d233d4adc8e7c0461e02b59f931662dab) Thanks [@mike-north-bot](https://github.com/mike-north-bot)! - Resolve the command wrapped by `env` or `sudo` when an assignment operand has a fixed scalar prefix and a double-quoted expansion that produces one field.
+
+  Preserve literal quote escapes and recognize quoted arithmetic and simple literal defaults with an explicit Bash dialect. Keep quoted parameters unresolved when a literal Bash nameref declaration points to an array `[@]`.
+
+- [#28](https://github.com/mike-north/sh-analysis/pull/28) [`a58ea0a`](https://github.com/mike-north/sh-analysis/commit/a58ea0a7fd9085a406138948dce6fc7e42e82e14) Thanks [@mike-north](https://github.com/mike-north)! - Depend on sh-ast 0.14.0. Words with a backslash-newline right after `$` (for example `p$\<newline>{a:-x}`) now get the same facts as the joined spelling instead of `unsupported`, except Zsh parameter operands, which the parser still leaves literal, and Zsh `$(`/`$((` after two or more continuations, which zsh does not join (sh-ast#133). Quoted CRLF text now resolves with its carriage return, and a command substitution inside a Zsh flagged subscript such as `${a[(r)$(printf foo)]}` is enumerated as a command site.
+
 ## 0.4.0
 
 ### Minor Changes
