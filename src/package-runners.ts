@@ -15,10 +15,17 @@ type UnknownLaunch = Extract<LaunchBoundary, { state: "unknown" }>;
 interface OptionPhase {
   readonly argFlags?: readonly string[];
   readonly noArgFlags?: readonly string[];
+  /** Zero-operand flags that must appear without an attached value. */
+  readonly bareFlags?: readonly string[];
   readonly stopFlags?: readonly string[];
   readonly shortClusters?: boolean;
-  readonly separator?: "skip";
+  readonly separator?: "skip" | "stop";
   readonly configAssignments?: boolean;
+  readonly negateFlags?: boolean;
+  /** Before a subcommand, a value-taking option must carry its value in the same word. */
+  readonly attachedOperandsOnly?: boolean;
+  /** Known subcommands stop recovery from treating them as operands of unknown options. */
+  readonly subcommands?: readonly string[];
 }
 
 /** The source of the executable name after option and subcommand selection. */
@@ -86,24 +93,64 @@ const npxOptions: OptionPhase = {
   noArgFlags: (npmOptions.noArgFlags ?? []).filter((name) => name !== "-p"),
 };
 
-/** pnpm shares workspace and configuration options on either side of exec or dlx. */
+/**
+ * pnpm 12 reads global, recursive and filtering options on either side of
+ * `exec`, up to the utility word. Some pnpm 11 releases treat `-r` after
+ * `exec` as the utility. The arities count separate words, so `--color`
+ * and `--link-workspace-packages` can carry a value only when attached.
+ *
+ * @see https://pnpm.io/pnpm-cli
+ * @see https://pnpm.io/cli/recursive
+ * @see https://pnpm.io/filtering
+ * @see https://pnpm.io/cli/exec
+ */
 const pnpmOptions: OptionPhase = {
   argFlags: spellings(`
-    -C -F --dir --store-dir --state-dir --env-file --npmrc-auth-file --userconfig
+    -C --dir --store-dir --state-dir --env-file --npmrc-auth-file --userconfig
     --workspace-packages --registry --http-proxy --https-proxy --no-proxy --reporter
-    --loglevel --filter --filter-prod --workspace-concurrency --test-pattern
-    --changed-files-ignore-pattern --resume-from
+    --loglevel
+    --workspace-concurrency --resume-from
+    -F --filter --filter-prod --test-pattern --changed-files-ignore-pattern
   `),
   noArgFlags: spellings(`
-    -r --recursive -w --workspace-root -c --shell-mode -y --yes -s --silent --color
-    --no-color --ignore-workspace --no-progress --stream --aggregate-output --use-stderr
-    --fail-if-no-match --no-fail-if-no-match --include-workspace-root --no-include-workspace-root
-    --sort --no-sort --reverse --parallel --report-summary --no-reporter-hide-prefix
+    -w --workspace-root -y --yes -s --silent --color --ignore-workspace --no-progress
+    --use-stderr --ignore-scripts --offline --prefer-offline
+    -r --recursive --bail --sort --reverse --parallel --stream --aggregate-output
+    --report-summary --link-workspace-packages --include-workspace-root
+    --fail-if-no-match
+    -c --shell-mode --no-reporter-hide-prefix
   `),
   stopFlags: [...helpAndVersion, "-v"],
   shortClusters: true,
   configAssignments: true,
+  negateFlags: true,
 };
+
+const pnpmNames = ["pnpm", "pn"];
+const pnpmRecursive = ["recursive", "m", "multi"];
+const pnpmDlxNames = ["dlx", "pnpx"];
+
+/** Command spellings from pnpm 12 help, including aliases and script commands. */
+const pnpmSubcommands = [
+  ...pnpmRecursive,
+  ...pnpmDlxNames,
+  ...spellings(`
+    access add adduser approve approve-builds audit bin bugs c cache cat-file cat-index catalog
+    change ci clean clean-install completion config create dedupe deploy deprecate dislink
+    dist-tag dist-tags docs doctor edit env exec fetch find-hash fund get help home i ic
+    ignored-builds import info init install install-clean install-test it issues la lane licenses
+    licences link list ll ln login logout ls outdated owner owners pack pack-app patch
+    patch-commit peers permissions ping pipeline pkg pm prefix profile prune publish purge
+    rb rebuild remove repo restart rm root rt run run-script runtime sbom se search self-update
+    set set-script setup shim show ss stage star start stop store t tasks team test token tst
+    un uninstall uni unlink unpublish unstar up update upgrade v version view whoami why with
+  `),
+];
+
+const pnpmSelectors = {
+  separator: "stop",
+  subcommands: pnpmSubcommands,
+} as const;
 
 /** dlx installation options can also appear before the subcommand. */
 const pnpmDlxOptions: OptionPhase = {
@@ -120,15 +167,28 @@ const pnpmDlxOptions: OptionPhase = {
   ],
 };
 
+/**
+ * Flags accepted by Bun's package launcher, with the first package or binary
+ * operand ending option processing.
+ *
+ * @see https://bun.com/docs/pm/bunx
+ * @see https://bun.com/docs/runtime/environment-variables#disabling-automatic-env-loading
+ * @see https://bun.com/blog/bun-v1.4#no-orphans
+ * @see https://bun.com/blog/bun-v1.4.1#no-ffi-cc-disables-cc-from-bun-ffi
+ * @see https://bun.com/blog/bun-v1.4.4#env-file-for-the-package-manager-and-new-bunx-flags
+ * @see https://github.com/oven-sh/bun/blob/bun-v1.4.5/src/install/PackageManager/CommandLineArguments.rs
+ */
 const bunOptions: OptionPhase = {
   argFlags: spellings(`
     -p --package --cwd --env-file --minimum-release-age --min-release-age --registry --reg
     --config.registry --ca --cafile
   `),
-  noArgFlags: spellings(`
-    -b --bun --no-install --no --no-yes --yes --yes=false -n --offline --use-system-ca
-    --use-openssl-ca --use-bundled-ca --trust --ignore-scripts --verbose --silent
-    -v --version --revision
+  noArgFlags: ["--yes", "--no-yes", "--ignore-scripts", "--prefer-online"],
+  bareFlags: spellings(`
+    -b --bun --no-install --no -n --offline --use-system-ca --use-openssl-ca --use-bundled-ca
+    --trust --no-trust --verbose --silent -v --version --revision --no-env-file --no-orphans
+    --no-addons --no-ffi-cc --prefer-offline --prefer-latest --no-progress --no-summary
+    --quiet --no-cache --no-verify --production --frozen-lockfile --lockfile-only
   `),
   stopFlags: help,
   separator: "skip",
@@ -187,13 +247,13 @@ export const PACKAGE_RUNNER_GRAMMARS = deepFreeze({
     packageFlags: ["--package"],
   },
   "pnpm-exec": {
-    leading: pnpmOptions,
+    leading: { ...pnpmOptions, ...pnpmSelectors },
     options: pnpmOptions,
     operand: "command",
     shellModeFlags: true,
   },
   "pnpm-dlx": {
-    leading: pnpmDlxOptions,
+    leading: { ...pnpmDlxOptions, ...pnpmSelectors },
     options: pnpmDlxOptions,
     operand: "package",
     packageFlags: ["--package"],
@@ -215,7 +275,7 @@ export const PACKAGE_RUNNER_GRAMMARS = deepFreeze({
     packageFlags: ["-p", "--package"],
   },
   bunx: {
-    leading: { stopFlags: helpAndVersion, separator: "skip" },
+    leading: { ...bunOptions, attachedOperandsOnly: true },
     options: bunOptions,
     operand: "package",
     packageFlags: ["-p", "--package"],
@@ -244,16 +304,31 @@ export const PACKAGE_RUNNER_LAUNCHERS: readonly PackageRunner[] = [
   },
   {
     kind: "package-runner",
-    names: ["pnpm"],
+    names: pnpmNames,
     subcommands: ["exec"],
     grammar: "pnpm-exec",
   },
-  {
+  ...pnpmDlxNames.map((selector): PackageRunner => ({
     kind: "package-runner",
-    names: ["pnpm"],
-    subcommands: ["dlx"],
+    names: pnpmNames,
+    subcommands: [selector],
     grammar: "pnpm-dlx",
-  },
+  })),
+  ...pnpmRecursive.flatMap((recursive): PackageRunner[] => [
+    {
+      kind: "package-runner",
+      names: pnpmNames,
+      subcommands: [recursive, "exec"],
+      grammar: "pnpm-exec",
+    },
+    ...pnpmDlxNames.map((selector): PackageRunner => ({
+      kind: "package-runner",
+      names: pnpmNames,
+      subcommands: [recursive, selector],
+      grammar: "pnpm-dlx",
+    })),
+  ]),
+  { kind: "package-runner", names: ["pnx", "pnpx"], grammar: "pnpm-dlx" },
   {
     kind: "package-runner",
     names: ["yarn"],
@@ -383,6 +458,7 @@ function readOptions(
     const index = state.index;
     const word = args.argv[index];
     if (word.static && word.text === "--") {
+      if (phase.separator === "stop") return "stop";
       state.index++;
       state.literal = phase.separator !== "skip";
       continue;
@@ -418,11 +494,23 @@ function readOptions(
       (npmFixedFlags.includes(spelling) ||
         (state.npm === "npx" && spelling === "--no-install"));
     const info = phase.stopFlags?.includes(name) === true;
-    const flag = phase.noArgFlags?.includes(name) === true;
+    const noValue = option.value === undefined && !option.unknownValue;
+    const negatedFlag =
+      phase.negateFlags === true &&
+      name.startsWith("--no-") &&
+      !name.startsWith("--no-no-") &&
+      phase.noArgFlags?.includes(`--${name.slice(5)}`) === true;
+    const flag =
+      phase.noArgFlags?.includes(name) === true ||
+      (noValue && phase.bareFlags?.includes(name) === true) ||
+      negatedFlag;
     let takesValue = phase.argFlags?.includes(name) === true && !negated;
     let value = option.value;
     let matchName = name;
-    let shellMode = name === "-c" || name === "--shell-mode";
+    let shellMode =
+      name === "-c" ||
+      name === "--shell-mode" ||
+      (negatedFlag && name === "--no-shell-mode");
     let recognized = info || flag || fixed || takesValue;
     if (
       !recognized &&
@@ -460,6 +548,7 @@ function readOptions(
     const next = args.argv.at(index + 1);
     const nextText = next?.static ? next.text : undefined;
     if (takesValue && value === undefined && !option.unknownValue) {
+      if (phase.attachedOperandsOnly === true) return "stop";
       if (next === undefined || nextText === "--")
         return { state: "unknown", reason: "missing-operand", atIndex: index };
       if (!args.isSingleField(index + 1))
@@ -504,7 +593,9 @@ function readOptions(
     }
     if (grammar.packageFlags?.includes(matchName)) state.explicitPackage = true;
     if (shellMode && grammar.shellModeFlags === true)
-      state.shellMode = value !== "false";
+      state.shellMode =
+        option.unknownValue ||
+        (negatedFlag ? value === "false" : value !== "false");
     state.index++;
   }
   return undefined;
@@ -630,7 +721,9 @@ function hasLiteralSelectors(
         option?.value === undefined &&
         option?.unknownValue !== true &&
         next !== undefined &&
-        (!next.static || !next.text.startsWith("-"))
+        (!next.static ||
+          (!next.text.startsWith("-") &&
+            phase.subcommands?.includes(next.text) !== true))
       )
         pending.push({
           ...position,

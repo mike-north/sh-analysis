@@ -3,10 +3,13 @@
  * @see https://docs.npmjs.com/cli/v11/commands/npm-exec/
  * @see https://docs.npmjs.com/cli/v11/using-npm/config/
  * @see https://pnpm.io/cli/exec
+ * @see https://pnpm.io/cli/recursive
+ * @see https://pnpm.io/filtering
  * @see https://pnpm.io/cli/dlx
  * @see https://yarnpkg.com/cli/dlx
  * @see https://yarnpkg.com/cli/exec
  * @see https://bun.com/docs/pm/bunx
+ * @see https://bun.com/blog/bun-v1.4.4#env-file-for-the-package-manager-and-new-bunx-flags
  * @see https://github.com/oven-sh/bun/blob/bun-v1.4.5/src/runtime/cli/bunx_command.rs
  * @see https://docs.astral.sh/uv/guides/tools/
  * @see https://docs.astral.sh/uv/reference/cli/#uv-tool-run
@@ -58,6 +61,27 @@ describe("package-runner launch arguments", () => {
       "eslint",
       [8, 9, 10],
     ],
+    ["pnpm recursive exec node --version", "node", [3, 4]],
+    ["pnpm m exec node --version", "node", [3, 4]],
+    [
+      "pnpm -F app multi --workspace-concurrency=2 exec node --version",
+      "node",
+      [6, 7],
+    ],
+    ["pnpm exec -r node --version", "node", [3, 4]],
+    ["pnpm exec recursive node --version", "recursive", [2, 3, 4]],
+    ["pnpm -r --no-bail exec node --version", "node", [4, 5]],
+    [
+      "pnpm --link-workspace-packages --test-pattern exec --changed-files-ignore-pattern install --filter-prod app --no-fail-if-no-match exec node --version",
+      "node",
+      [10, 11],
+    ],
+    ["pnpm --no-recursive --no-shell-mode exec node --version", "node", [4, 5]],
+    ["pn -r exec node --version", "node", [3, 4]],
+    ["pnx --package=typescript tsc --version", "tsc", [2, 3]],
+    ["pnpx --package=typescript tsc --version", "tsc", [2, 3]],
+    ["pnpm pnpx --package=typescript tsc --version", "tsc", [3, 4]],
+    ["pnpm recursive dlx --package=typescript tsc --version", "tsc", [4, 5]],
     [
       "pnpm exec --workspace-concurrency=4 --resume-from app tool -- --version",
       "tool",
@@ -96,6 +120,22 @@ describe("package-runner launch arguments", () => {
       [6, 7],
     ],
     ["bunx --version -p typescript tsc --help", "tsc", [4, 5]],
+    [
+      "bunx --no-env-file --env-file ci.env -p typescript tsc --no-env-file",
+      "tsc",
+      [6, 7],
+    ],
+    [
+      "bun x --no-env-file --no-orphans --no-addons --no-ffi-cc --no-install -p typescript tsc --version",
+      "tsc",
+      [9, 10],
+    ],
+    [
+      "bun --no-env-file --cwd=. x --no-install -p typescript tsc --version",
+      "tsc",
+      [7, 8],
+    ],
+    ["bun --version x -p typescript tsc --version", "tsc", [5, 6]],
     [
       "uvx --with rich --with-requirements requirements.txt -p3.12 -- ruff check --help",
       "ruff",
@@ -245,6 +285,10 @@ describe("package-runner grammar boundaries", () => {
     "pnpm --frozen-lockfile install",
     "pnpm install",
     "pnpm -r build",
+    "pnpm -r --no-bail run exec",
+    "pnpm recursive --no-bail run exec",
+    "pnpm --unmodelled install exec",
+    "pnpm -- exec node --version",
     "pnpm --dir exec install",
     "pnpm --unmodelled=on install dlx",
     "pnpm --unmodelled=on --dir exec install",
@@ -256,6 +300,7 @@ describe("package-runner grammar boundaries", () => {
     "bun --revision",
     "bun run test",
     "bun run x tool",
+    "bun --cwd . x --no-install -p typescript tsc",
     "uv tool install ruff",
     'uv tool "$ACTION" ruff',
     "uv --unmodelled=on tool install run",
@@ -279,6 +324,7 @@ describe("package-runner grammar boundaries", () => {
     ["pnpm exec -- *.js", "dynamic-word", 3],
     ["yarn exec 'echo first && echo second'", "embedded-command", 2],
     ["bunx --package *.tgz tool", "dynamic-word", 2],
+    ["bunx --no-env-file=false -p typescript tsc", "unknown-option", 1],
     ["uv tool run --with", "missing-operand", 3],
     ["uv --unmodelled tool --offline run ruff", "unknown-option", 1],
     ["uvx --unmodelled value ruff", "unknown-option", 1],

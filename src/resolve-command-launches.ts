@@ -67,8 +67,11 @@ export type CommandLauncherSpec = {
 /**
  * Frozen launcher grammars for POSIX, GNU findutils and common BSD `xargs`
  * option spellings, GNU/POSIX `find` execution primaries, and JavaScript and
- * Python package runners. The `yarn exec` grammar follows Yarn Berry, which
- * forwards a `--` after the command as an argument. Yarn Classic strips it.
+ * Python package runners. The `pnpm exec` grammar follows pnpm 12, which reads
+ * pnpm options before or after `exec` up to the utility word. Some pnpm 11
+ * releases treat `-r` after `exec` as the utility. The `yarn exec` grammar
+ * follows Yarn Berry, which forwards a `--` after the command as an argument.
+ * Yarn Classic strips it.
  * @public
  */
 export const DEFAULT_COMMAND_LAUNCHERS: readonly CommandLauncherSpec[] =
