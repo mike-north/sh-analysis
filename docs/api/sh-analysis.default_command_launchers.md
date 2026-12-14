@@ -4,7 +4,7 @@
 
 ## DEFAULT\_COMMAND\_LAUNCHERS variable
 
-Frozen launcher grammars for POSIX, GNU findutils and common BSD `xargs` option spellings, GNU/POSIX `find` execution primaries, and JavaScript and Python package runners.
+Frozen launcher grammars for POSIX, GNU findutils and common BSD `xargs` option spellings, GNU/POSIX `find` execution primaries, and JavaScript and Python package runners. The `yarn exec` grammar follows Yarn Berry, which forwards a `--` after the command as an argument. Yarn Classic strips it.
 
 **Signature:**
 

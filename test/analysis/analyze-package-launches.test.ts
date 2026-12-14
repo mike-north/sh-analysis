@@ -79,6 +79,7 @@ describe("package-runner launch arguments", () => {
       [5],
     ],
     ["yarn --cwd=project exec -- echo --help", "echo", [4, 5]],
+    ["yarn exec echo -- --version", "echo", [2, 3, 4]],
     [
       "yarn --cwd project dlx -q -p typescript --package=ts-node ts-node --transpile-only",
       "ts-node",
@@ -126,6 +127,25 @@ describe("package-runner launch arguments", () => {
             chainIndices: [argvIndices[0]],
             effective: { static: true, text: program },
           },
+        },
+      ]);
+    },
+  );
+
+  /** @see https://pnpm.io/10.x/cli/dlx#--package-name */
+  it.each([
+    ["pnpm --package=typescript dlx tsc --version", [3, 4]],
+    ["pnpm --package typescript dlx tsc exec", [4, 5]],
+    ["pnpm --package exec dlx tsc --version", [4, 5]],
+  ])(
+    "selects dlx after a leading package option in %s",
+    (source, argvIndices) => {
+      expect(resolveCommandLaunches(site(source))).toMatchObject([
+        {
+          state: "located",
+          commandIndex: argvIndices[0],
+          argvIndices,
+          initialArgv0: { effective: { static: true, text: "tsc" } },
         },
       ]);
     },
@@ -220,11 +240,25 @@ describe("package-runner grammar boundaries", () => {
     "uv tool run --help ruff",
     "uv tool run --version",
     "uv tool run",
+    "npm --version",
     "npm install pkg",
+    "pnpm --frozen-lockfile install",
+    "pnpm install",
+    "pnpm -r build",
+    "pnpm --dir exec install",
+    "pnpm --unmodelled=on install dlx",
+    "pnpm --unmodelled=on --dir exec install",
     "pnpm run exec tool",
+    'pnpm "$SUBCOMMAND" tool',
+    "yarn --cwd x install",
+    "yarn --cwd=dlx install",
     "yarn run dlx tool",
+    "bun --revision",
+    "bun run test",
     "bun run x tool",
     "uv tool install ruff",
+    'uv tool "$ACTION" ruff',
+    "uv --unmodelled=on tool install run",
   ])("finds no package launch in %s", (source) => {
     expect(resolveCommandLaunches(site(source))).toEqual([]);
   });
@@ -239,12 +273,14 @@ describe("package-runner grammar boundaries", () => {
     ["npm x tool --unknown-opt value", "unknown-option", 3],
     ['npm exec --package pkg tool "$ARG" -- flag', "dynamic-word", 5],
     ["npm exec -c 'printf hello'", "embedded-command", 2],
-    ['pnpm "$SUBCOMMAND" tool', "dynamic-word", 1],
+    ["pnpm --unmodelled exec tool", "unknown-option", 1],
+    ["pnpm --unmodelled value dlx tool", "unknown-option", 1],
+    ['pnpm "$OPTIONS" exec tool', "dynamic-word", 1],
     ["pnpm exec -- *.js", "dynamic-word", 3],
     ["yarn exec 'echo first && echo second'", "embedded-command", 2],
     ["bunx --package *.tgz tool", "dynamic-word", 2],
     ["uv tool run --with", "missing-operand", 3],
-    ['uv tool "$ACTION" ruff', "dynamic-word", 2],
+    ["uv --unmodelled tool --offline run ruff", "unknown-option", 1],
     ["uvx --unmodelled value ruff", "unknown-option", 1],
   ])(
     "retains uncertainty at the responsible word in %s",

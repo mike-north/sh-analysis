@@ -67,7 +67,8 @@ export type CommandLauncherSpec = {
 /**
  * Frozen launcher grammars for POSIX, GNU findutils and common BSD `xargs`
  * option spellings, GNU/POSIX `find` execution primaries, and JavaScript and
- * Python package runners.
+ * Python package runners. The `yarn exec` grammar follows Yarn Berry, which
+ * forwards a `--` after the command as an argument. Yarn Classic strips it.
  * @public
  */
 export const DEFAULT_COMMAND_LAUNCHERS: readonly CommandLauncherSpec[] =
@@ -641,7 +642,7 @@ function scanLauncher(
   args: PreparedArgv,
   start: number,
   spec: CommandLauncherSpec,
-): readonly LaunchBoundary[] | undefined {
+): ReturnType<typeof scanPackageRunner> {
   if (spec.kind === "package-runner")
     return scanPackageRunner(args, start, spec);
   for (const selector of spec.subcommands ?? []) {
@@ -674,7 +675,9 @@ function scanLauncher(
  * batching options have implementation-dependent precedence.
  * Package-runner projections retain source indices even when runner options
  * are interspersed with command arguments. Package metadata and embedded
- * command strings can leave the selected binary unknown.
+ * command strings can leave the selected binary unknown. For a package runner
+ * selected by a subcommand, leading option uncertainty requires literal
+ * evidence of the launch subcommand.
  *
  * @throws TypeError for a malformed launcher table or a site with empty argv.
  * @throws `ShAnalyzeInvalidWrapperSpecError` for a malformed
@@ -704,12 +707,19 @@ export function resolveCommandLaunches(
       : specs.filter(({ names }) =>
           names.includes(launcher.slice(launcher.lastIndexOf("/") + 1)),
         );
+  let leadingUncertainty: LaunchBoundary | undefined;
   for (const spec of candidates) {
     const launches = scanLauncher(args, start, spec);
-    if (launches !== undefined)
-      return attachProvenance(args, launcher, launcherIndex, launches);
+    if (launches === undefined) continue;
+    if ("state" in launches) {
+      leadingUncertainty ??= launches;
+      continue;
+    }
+    return attachProvenance(args, launcher, launcherIndex, launches);
   }
-  return [];
+  return leadingUncertainty === undefined
+    ? []
+    : attachProvenance(args, launcher, launcherIndex, [leadingUncertainty]);
 }
 
 /** Converts filtered launch positions back to the coordinates of the original site. */

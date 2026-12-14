@@ -105,6 +105,21 @@ const pnpmOptions: OptionPhase = {
   configAssignments: true,
 };
 
+/** dlx installation options can also appear before the subcommand. */
+const pnpmDlxOptions: OptionPhase = {
+  ...pnpmOptions,
+  argFlags: [
+    ...(pnpmOptions.argFlags ?? []),
+    "--package",
+    "--allow-build",
+    "--cpu",
+    "--os",
+    "--libc",
+    "--minimum-release-age",
+    "--minimum-release-age-exclude",
+  ],
+};
+
 const bunOptions: OptionPhase = {
   argFlags: spellings(`
     -p --package --cwd --env-file --minimum-release-age --min-release-age --registry --reg
@@ -178,20 +193,8 @@ export const PACKAGE_RUNNER_GRAMMARS = deepFreeze({
     shellModeFlags: true,
   },
   "pnpm-dlx": {
-    leading: pnpmOptions,
-    options: {
-      ...pnpmOptions,
-      argFlags: [
-        ...(pnpmOptions.argFlags ?? []),
-        "--package",
-        "--allow-build",
-        "--cpu",
-        "--os",
-        "--libc",
-        "--minimum-release-age",
-        "--minimum-release-age-exclude",
-      ],
-    },
+    leading: pnpmDlxOptions,
+    options: pnpmDlxOptions,
     operand: "package",
     packageFlags: ["--package"],
     shellModeFlags: true,
@@ -591,12 +594,74 @@ function commandBoundary(
   };
 }
 
-/** An absent or different subcommand leaves this grammar unselected. */
+/**
+ * Tests whether a literal selector sequence is reachable from an unparseable
+ * leading option. An unmodeled option can occupy one field or take a separate
+ * operand. Known options still consume their operands on either path.
+ */
+function hasLiteralSelectors(
+  args: PreparedArgv,
+  state: RunnerState,
+  phase: OptionPhase,
+  grammar: RunnerGrammar,
+  selectors: readonly string[],
+  firstSelector: number,
+): boolean {
+  const pending = [
+    { index: state.index, literal: state.literal, selector: firstSelector },
+  ];
+  const seen = new Set<string>();
+  while (pending.length > 0) {
+    const position = pending.pop();
+    if (position === undefined) break;
+    const key = `${String(position.index)}:${String(position.selector)}:${String(position.literal)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const scan = { ...state, ...position, info: new Map(state.info) };
+    const result = readOptions(args, scan, phase, grammar);
+    if (result === "stop") continue;
+    if (result !== undefined) {
+      const afterFailure = result.atIndex + 1;
+      pending.push({ ...position, index: afterFailure, literal: scan.literal });
+      const option = optionAt(args, scan.index);
+      const next = args.argv.at(afterFailure);
+      if (
+        result.atIndex === scan.index &&
+        option?.value === undefined &&
+        option?.unknownValue !== true &&
+        next !== undefined &&
+        (!next.static || !next.text.startsWith("-"))
+      )
+        pending.push({
+          ...position,
+          index: afterFailure + 1,
+          literal: scan.literal,
+        });
+      continue;
+    }
+    const word = args.argv.at(scan.index);
+    if (word?.static !== true || word.text !== selectors[position.selector])
+      continue;
+    if (position.selector + 1 === selectors.length) return true;
+    pending.push({
+      index: scan.index + 1,
+      literal: scan.literal,
+      selector: position.selector + 1,
+    });
+  }
+  return false;
+}
+
+/**
+ * A selected grammar returns its observations. A leading uncertainty with
+ * literal selector evidence is tentative until all candidate grammars have
+ * had a chance to select the subcommand.
+ */
 export function scanPackageRunner(
   args: PreparedArgv,
   start: number,
   spec: PackageRunner,
-): readonly LaunchBoundary[] | undefined {
+): readonly LaunchBoundary[] | UnknownLaunch | undefined {
   const grammar: RunnerGrammar = PACKAGE_RUNNER_GRAMMARS[spec.grammar];
   const state: RunnerState = {
     index: start,
@@ -612,18 +677,24 @@ export function scanPackageRunner(
     callIndex: undefined,
     info: new Map(),
   };
-  for (const selector of spec.subcommands ?? []) {
-    const result = readOptions(args, state, grammar.leading ?? {}, grammar);
+  const selectors = spec.subcommands ?? [];
+  const leading = grammar.leading ?? {};
+  for (const [index, selector] of selectors.entries()) {
+    const result = readOptions(args, state, leading, grammar);
     if (result === "stop") return [];
-    if (result !== undefined) return [result];
-    const word = args.argv.at(state.index);
-    if (word === undefined) return undefined;
-    if (!word.static) {
-      return couldEqual(args, state.index, selector)
-        ? [{ state: "unknown", reason: "dynamic-word", atIndex: state.index }]
+    if (result !== undefined)
+      return hasLiteralSelectors(
+        args,
+        state,
+        leading,
+        grammar,
+        selectors,
+        index,
+      )
+        ? result
         : undefined;
-    }
-    if (word.text !== selector) return undefined;
+    const word = args.argv.at(state.index);
+    if (word?.static !== true || word.text !== selector) return undefined;
     state.index++;
   }
   const argvIndices: number[] = [];
