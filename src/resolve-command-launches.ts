@@ -71,7 +71,8 @@ export type CommandLauncherSpec = {
  * pnpm options before or after `exec` up to the utility word. Some pnpm 11
  * releases treat `-r` after `exec` as the utility. The `yarn exec` grammar
  * follows Yarn Berry, which forwards a `--` after the command as an argument.
- * Yarn Classic strips it.
+ * Yarn Classic strips it. The npm grammar retains npm 11's option
+ * abbreviations, which npm 12 rejects.
  * @public
  */
 export const DEFAULT_COMMAND_LAUNCHERS: readonly CommandLauncherSpec[] =

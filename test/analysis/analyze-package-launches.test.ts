@@ -2,6 +2,8 @@
  * Package-runner launch boundaries follow each runner's command-line grammar.
  * @see https://docs.npmjs.com/cli/v11/commands/npm-exec/
  * @see https://docs.npmjs.com/cli/v11/using-npm/config/
+ * @see https://github.com/npm/cli/blob/v12.2.2/workspaces/config/lib/definitions/definitions.js
+ * @see https://github.com/npm/cli/blob/v12.2.2/bin/npx-cli.js
  * @see https://pnpm.io/cli/exec
  * @see https://pnpm.io/cli/recursive
  * @see https://pnpm.io/filtering
@@ -57,6 +59,30 @@ describe("package-runner launch arguments", () => {
     ["npm exec --version=false --package=typescript tsc", "tsc", [4]],
     ["npm exec --yes false --package=typescript tsc", "tsc", [5]],
     [
+      "npm --ignore-extension exec --package=typescript -- tsc --version",
+      "tsc",
+      [5, 6],
+    ],
+    [
+      "npm --strict-npmrc exec --package=typescript -- tsc --version",
+      "tsc",
+      [5, 6],
+    ],
+    ["npm --future-config=exec x --package=typescript -- tsc", "tsc", [5]],
+    ["npm exec --no-extension-file --package=typescript tsc", "tsc", [4]],
+    [
+      "npm --extension-file ./extensions.json exec --package=typescript -- tsc",
+      "tsc",
+      [6],
+    ],
+    ["npx --strict-npmrc --package=typescript tsc --version", "tsc", [3, 4]],
+    ["npx --no-install --package=typescript tsc --version", "tsc", [3, 4]],
+    [
+      "npx --future-config=on --package=typescript tsc --version",
+      "tsc",
+      [3, 4],
+    ],
+    [
       "pnpm -C project -r exec --filter app -- eslint . -r",
       "eslint",
       [8, 9, 10],
@@ -71,6 +97,9 @@ describe("package-runner launch arguments", () => {
     ["pnpm exec -r node --version", "node", [3, 4]],
     ["pnpm exec recursive node --version", "recursive", [2, 3, 4]],
     ["pnpm -r --no-bail exec node --version", "node", [4, 5]],
+    ["pnpm --config.ignore-scripts exec node --version", "node", [3, 4]],
+    ["pnpm --config.future-option=exec exec node --version", "node", [3, 4]],
+    ["pnpm --cache-dir cache exec node --version", "node", [4, 5]],
     [
       "pnpm --link-workspace-packages --test-pattern exec --changed-files-ignore-pattern install --filter-prod app --no-fail-if-no-match exec node --version",
       "node",
@@ -217,11 +246,15 @@ describe("package-runner launch arguments", () => {
     ["npx pkg --help", 1, [1, 2]],
     ["npm x -- @scope/name@latest --help", 3, [3, 4]],
     ["npm exec foo@latest bar --package=@npmcli/foo", 2, [2, 3], "foo@latest"],
+    ["npm x tool --unknown-opt value", 2, [2, 4]],
+    ["npx --no prettier -- --version", 2, [2, 4]],
+    ["npx --no-install prettier --version", 2, [2, 3]],
     ["pnpm dlx --allow-build esbuild @scope/tool@next build", 4, [4, 5]],
     ["yarn dlx -q pkg@1.2 argument", 3, [3, 4]],
     ["yarn dlx -p pkg @scope/tool@next argument", 4, [4, 5], "tool"],
     ["bun x https://example.test/tool.tgz argument", 2, [2, 3]],
     ["uvx git+https://example.test/tool.git argument", 1, [1, 2]],
+    ["uvx python3.14t --version", 1, [1, 2]],
   ] as const)(
     "keeps the operand provenance in %s",
     (source, operand, argvIndices, program?: string) => {
@@ -264,6 +297,8 @@ describe("package-runner grammar boundaries", () => {
   it.each([
     "npx --help typescript",
     "npx --version",
+    "npx --no prettier --version",
+    "npx --no-yes prettier --version",
     "npm exec tsc --help",
     "npm x --version -- tsc",
     "pnpm --version exec tool",
@@ -288,6 +323,7 @@ describe("package-runner grammar boundaries", () => {
     "pnpm -r --no-bail run exec",
     "pnpm recursive --no-bail run exec",
     "pnpm --unmodelled install exec",
+    "pnpm --unmodelled value dlx tool",
     "pnpm -- exec node --version",
     "pnpm --dir exec install",
     "pnpm --unmodelled=on install dlx",
@@ -310,16 +346,16 @@ describe("package-runner grammar boundaries", () => {
 
   it.each([
     ["npx $FLAGS tool", "dynamic-word", 1],
+    ["npx --future-config prettier --version", "unknown-option", 1],
     ['uvx "$FIRST" ruff', "dynamic-word", 1],
     ['pnpm exec "$FIRST" tool', "dynamic-word", 2],
     ["npx -p", "missing-operand", 1],
     ["npx --package=typescript", "missing-command", 0],
     ["npm exec --package -- tsc", "missing-operand", 2],
-    ["npm x tool --unknown-opt value", "unknown-option", 3],
     ['npm exec --package pkg tool "$ARG" -- flag', "dynamic-word", 5],
     ["npm exec -c 'printf hello'", "embedded-command", 2],
     ["pnpm --unmodelled exec tool", "unknown-option", 1],
-    ["pnpm --unmodelled value dlx tool", "unknown-option", 1],
+    ["pnpm --unmodelled=true dlx tool", "unknown-option", 1],
     ['pnpm "$OPTIONS" exec tool', "dynamic-word", 1],
     ["pnpm exec -- *.js", "dynamic-word", 3],
     ["yarn exec 'echo first && echo second'", "embedded-command", 2],

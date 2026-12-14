@@ -20,7 +20,8 @@ interface OptionPhase {
   readonly stopFlags?: readonly string[];
   readonly shortClusters?: boolean;
   readonly separator?: "skip" | "stop";
-  readonly configAssignments?: boolean;
+  /** pnpm configuration overrides have their own open-ended, single-word spelling. */
+  readonly configOverrides?: boolean;
   readonly negateFlags?: boolean;
   /** Before a subcommand, a value-taking option must carry its value in the same word. */
   readonly attachedOperandsOnly?: boolean;
@@ -45,47 +46,42 @@ function spellings(list: string): readonly string[] {
   return list.trim().split(/\s+/);
 }
 
-/** npm CLI configuration shared by npm exec and npx. Boolean options can take a separate value. */
+/**
+ * Value-taking keys from npm 12.2.2's config definitions, plus their
+ * value-taking shorthands. nopt treats other bare long keys as Boolean and
+ * keeps an attached value in the option word. Known short shorthands supply
+ * the letters available to the short-cluster parser.
+ *
+ * @see https://github.com/npm/cli/blob/v12.2.2/workspaces/config/lib/definitions/definitions.js
+ * @see https://github.com/npm/cli/blob/v12.2.2/workspaces/config/lib/definitions/index.js
+ * @see https://github.com/npm/cli/blob/v12.2.2/bin/npx-cli.js
+ * @see https://github.com/npm/nopt
+ */
 const npmOptions: OptionPhase = {
   argFlags: spellings(`
     -C -L -c -m -w --_auth --access --allow-directory --allow-file --allow-git --allow-remote
     --allow-scripts --also --audit-level --auth-type --before --ca --cache --cache-max --cache-min
     --cafile --call --cert --cidr --cpu --depth --diff --diff-dst-prefix --diff-src-prefix
-    --diff-unified --editor --enjoy-by --expect-result-count --expires --fetch-retries
-    --fetch-retry-factor --fetch-retry-maxtimeout --fetch-retry-mintimeout --fetch-timeout --git
-    --globalconfig --heading --https-proxy --include --init-author-email --init-author-name
+    --diff-unified --edit-dir --editor --enjoy-by --expect-result-count --expires --extension-file
+    --fetch-retries --fetch-retry-factor --fetch-retry-maxtimeout --fetch-retry-mintimeout --fetch-timeout --git
+    --global-ignore-file --globalconfig --heading --https-proxy --include --init-author-email --init-author-name
     --init-author-url --init-license --init-module --init-type --init-version --init.author.email
     --init.author.name --init.author.url --init.license --init.module --init.version --install-strategy
     --key --libc --local-address --location --lockfile-version --loglevel --logs-dir --logs-max
     --maxsockets --message --min-release-age --min-release-age-exclude --name --node-gyp
     --node-options --noproxy --omit --only --orgs --orgs-permission --os --otp --pack-destination
-    --package --packages --packages-and-scopes-permission --password --prefix --preid
+    --package --packages --packages-and-scopes-permission --password --patches-dir --prefix --preid
     --provenance-file --proxy --reg --registry --replace-registry-host --save-prefix --sbom-format
     --sbom-type --scope --scopes --script-shell --searchexclude --searchlimit --searchopts
-    --searchstaleness --shell --tag --tag-version-prefix --token-description --umask --user-agent
+    --searchstaleness --shell --tag --tag-version-prefix --to --token-description --umask --user-agent
     --userconfig --viewer --which --workspace
   `),
-  noArgFlags: spellings(`
-    -B -D -E -O -P -S -a -f -g -l -p -y --all --allow-same-version --allow-scripts-pending
-    --allow-scripts-pin --audit --bin-links --browser --bypass-2fa --color --commit-hooks
-    --dangerously-allow-all-scripts --desc --description --dev --diff-ignore-all-space
-    --diff-name-only --diff-no-prefix --diff-text --dry-run --engine-strict --expect-results
-    --force --foreground-scripts --format-package-lock --fund --git-tag-version --global
-    --global-style --if-present --ignore-scripts --include-attestations --include-staged
-    --include-workspace-root --init-private --install-links --iwr --json --legacy-bundling
-    --legacy-peer-deps --link --long --omit-lockfile-registry-resolved --offline --optional
-    --package-lock --package-lock-only --packages-all --parseable --porcelain --prefer-dedupe
-    --prefer-offline --prefer-online --production --progress --provenance --read-only --readonly
-    --rebuild-bundle --save --save-bundle --save-dev --save-exact --save-optional --save-peer
-    --save-prod --shrinkwrap --sign-git-commit --sign-git-tag --strict-allow-scripts
-    --strict-peer-deps --strict-ssl --timing --unicode --update-notifier --workspaces
-    --workspaces-update --ws --yes
-  `),
+  noArgFlags: spellings("-B -D -E -O -P -S -a -f -g -l -p -y"),
   stopFlags: [...helpAndVersion, "-?", "-H", "-v", "--usage", "--versions"],
 };
 
 const npmFixedFlags = spellings(
-  "-d -dd -ddd -n -q -s --dd --ddd --local --no --quiet --silent --verbose",
+  "-d -dd -ddd -n -q -s --dd --ddd --quiet --silent --verbose",
 );
 const npxOptions: OptionPhase = {
   ...npmOptions,
@@ -103,6 +99,7 @@ const npxOptions: OptionPhase = {
  * @see https://pnpm.io/cli/recursive
  * @see https://pnpm.io/filtering
  * @see https://pnpm.io/cli/exec
+ * @see https://github.com/pnpm/pnpm/blob/v12.29.0/pnpm/crates/cli/src/config_overrides/tokens.rs
  */
 const pnpmOptions: OptionPhase = {
   argFlags: spellings(`
@@ -111,6 +108,10 @@ const pnpmOptions: OptionPhase = {
     --loglevel
     --workspace-concurrency --resume-from
     -F --filter --filter-prod --test-pattern --changed-files-ignore-pattern
+    --cache-dir --child-concurrency --global-dir --hoist-pattern --lockfile-dir --local-address
+    --merge-git-branch-lockfiles-branch-pattern --minimum-release-age --minimum-release-age-exclude
+    --modules-dir --node-linker --package-import-method --pm-on-fail --public-hoist-pattern
+    --runtime-on-fail --trust-policy --trust-policy-exclude --trust-policy-ignore-after --virtual-store-dir
   `),
   noArgFlags: spellings(`
     -w --workspace-root -y --yes -s --silent --color --ignore-workspace --no-progress
@@ -122,7 +123,7 @@ const pnpmOptions: OptionPhase = {
   `),
   stopFlags: [...helpAndVersion, "-v"],
   shortClusters: true,
-  configAssignments: true,
+  configOverrides: true,
   negateFlags: true,
 };
 
@@ -162,8 +163,6 @@ const pnpmDlxOptions: OptionPhase = {
     "--cpu",
     "--os",
     "--libc",
-    "--minimum-release-age",
-    "--minimum-release-age-exclude",
   ],
 };
 
@@ -402,15 +401,28 @@ function couldEqual(args: PreparedArgv, index: number, text: string): boolean {
   );
 }
 
-/** npm expands a unique configuration prefix after checking the exact spelling. */
+/**
+ * The longest prefixes where an npm 11.21.3 Boolean key blocks an
+ * abbreviation of a value-taking or information option. Retaining these
+ * boundaries avoids a table of Boolean keys. npm 12 rejects abbreviations.
+ *
+ * @see https://github.com/npm/cli/blob/v11.21.3/workspaces/config/lib/definitions/definitions.js
+ * @see https://github.com/npm/cli/releases/tag/v12.0.0
+ */
+const npmAbbreviationConflicts = spellings(`
+  --allow-script --audit --b --de --expect-result --global --includ --install-
+  --li --omi --packages-a --pref --provenance --save-pr --sh --workspac
+`);
+
+/** Retains npm 11's unique-prefix behavior where it affects argv boundaries. */
 function npmLongOption(spelling: string, phase: OptionPhase): string {
   if (!spelling.startsWith("--")) return spelling;
-  const names = [
-    ...(phase.argFlags ?? []),
-    ...(phase.noArgFlags ?? []),
-    ...(phase.stopFlags ?? []),
-  ];
-  if (names.includes(spelling) || npmFixedFlags.includes(spelling))
+  const names = [...(phase.argFlags ?? []), ...(phase.stopFlags ?? [])];
+  if (
+    names.includes(spelling) ||
+    npmFixedFlags.includes(spelling) ||
+    npmAbbreviationConflicts.some((prefix) => prefix.startsWith(spelling))
+  )
     return spelling;
   const matches = names.filter((name) => name.startsWith(spelling));
   return matches.length === 1 ? matches[0] : spelling;
@@ -446,6 +458,34 @@ function npmInfo(name: string): string {
   }
 }
 
+/**
+ * The npx pre-scan can pass a positional word when its npm version does not
+ * declare the preceding key as a switch. That distinction matters if nopt
+ * can consume a Boolean literal or see another option before a separator
+ * would be inserted.
+ */
+function npxConfigBoundaryIsAmbiguous(
+  args: PreparedArgv,
+  index: number,
+  name: string,
+): boolean {
+  if (
+    !name.startsWith("--") ||
+    name === "--yes" ||
+    name === "--color" ||
+    name === "--browser"
+  )
+    return false;
+  const next = args.argv.at(index + 1);
+  if (next?.static !== true || next.text.startsWith("-")) return false;
+  if (next.text === "true" || next.text === "false") return true;
+  const following = args.argv.at(index + 2);
+  return (
+    following !== undefined &&
+    (!following.static || following.text.startsWith("-"))
+  );
+}
+
 /** Reads a runner phase up to its first operand, or visits all operands for npm exec. */
 function readOptions(
   args: PreparedArgv,
@@ -471,7 +511,7 @@ function readOptions(
         (!args.isSingleField(index) || prefix === "" || prefix.startsWith("-"))
       )
         return { state: "unknown", reason: "dynamic-word", atIndex: index };
-      if (positionals === undefined) break;
+      if (positionals === undefined || state.npm === "npx") break;
       positionals.push(state.index++);
       continue;
     }
@@ -484,17 +524,35 @@ function readOptions(
     for (const flag of cluster.slice(0, -1)) {
       if (phase.stopFlags?.includes(flag)) state.info.set(npmInfo(flag), true);
     }
-    const negated = state.npm && spelling.startsWith("--no-");
+    const npmSpelling =
+      state.npm !== undefined && spelling === "--no"
+        ? "--no-yes"
+        : state.npm !== undefined && spelling === "--local"
+          ? "--no-global"
+          : spelling;
+    const negation =
+      state.npm === undefined
+        ? undefined
+        : /^--(?:no-)+/i.exec(npmSpelling)?.[0];
     const name =
       state.npm === undefined
         ? spelling
-        : npmLongOption(negated ? `--${spelling.slice(5)}` : spelling, phase);
+        : npmLongOption(
+            negation === undefined
+              ? npmSpelling
+              : `--${npmSpelling.slice(negation.length)}`,
+            phase,
+          );
     const fixed =
       state.npm !== undefined &&
       (npmFixedFlags.includes(spelling) ||
         (state.npm === "npx" && spelling === "--no-install"));
     const info = phase.stopFlags?.includes(name) === true;
     const noValue = option.value === undefined && !option.unknownValue;
+    const configOverride =
+      phase.configOverrides === true &&
+      name.startsWith("--config.") &&
+      name.length > "--config.".length;
     const negatedFlag =
       phase.negateFlags === true &&
       name.startsWith("--no-") &&
@@ -503,8 +561,13 @@ function readOptions(
     const flag =
       phase.noArgFlags?.includes(name) === true ||
       (noValue && phase.bareFlags?.includes(name) === true) ||
-      negatedFlag;
-    let takesValue = phase.argFlags?.includes(name) === true && !negated;
+      negatedFlag ||
+      configOverride ||
+      (state.npm !== undefined &&
+        npmSpelling.startsWith("--") &&
+        npmSpelling.length > 2);
+    let takesValue =
+      phase.argFlags?.includes(name) === true && negation === undefined;
     let value = option.value;
     let matchName = name;
     let shellMode =
@@ -530,13 +593,6 @@ function readOptions(
         shellMode = flags.includes("c");
       }
     }
-    if (
-      !recognized &&
-      phase.configAssignments === true &&
-      name.startsWith("--config.") &&
-      (value !== undefined || option.unknownValue)
-    )
-      recognized = true;
     if (!recognized)
       return {
         state: "unknown",
@@ -556,15 +612,25 @@ function readOptions(
       state.index++;
       value = nextText;
     } else if (value === undefined && !option.unknownValue && !fixed) {
-      // npx inserts a separator before its first positional argument, including
-      // a separate Boolean-looking word. npm exec instead leaves it to nopt.
-      const optional =
-        state.npm === "exec"
-          ? ["true", "false", ...(name === "--color" ? ["always"] : [])]
-          : phase === bunOptions && name === "--yes"
-            ? ["false"]
-            : [];
-      const browserValue = state.npm === "exec" && name === "--browser";
+      // npx's pre-scan walks past one non-option after a bare negated key
+      // (including --no, expanded to --no-yes). nopt still sees that word
+      // before the implicit separator and can interpret a later --version.
+      // --no-install is a recognized switch rewritten to --yes=false.
+      const npxSkipsPositional = state.npm === "npx" && negation !== undefined;
+      if (
+        state.npm === "npx" &&
+        !npxSkipsPositional &&
+        !info &&
+        npxConfigBoundaryIsAmbiguous(args, index, name)
+      )
+        return { state: "unknown", reason: "unknown-option", atIndex: index };
+      const npmReadsBooleanValue = state.npm === "exec" || npxSkipsPositional;
+      const optional = npmReadsBooleanValue
+        ? ["true", "false", ...(name === "--color" ? ["always"] : [])]
+        : phase === bunOptions && name === "--yes"
+          ? ["false"]
+          : [];
+      const browserValue = npmReadsBooleanValue && name === "--browser";
       if (
         nextText !== undefined &&
         (optional.includes(nextText) ||
@@ -573,8 +639,16 @@ function readOptions(
         state.index++;
         value = nextText;
       } else if (
+        npxSkipsPositional &&
+        nextText !== undefined &&
+        !nextText.startsWith("-")
+      ) {
+        state.index++;
+        positionals?.push(state.index);
+      } else if (
         next?.static === false &&
         (browserValue ||
+          npxSkipsPositional ||
           optional.some((text) => couldEqual(args, index + 1, text)))
       ) {
         return { state: "unknown", reason: "dynamic-word", atIndex: index + 1 };
@@ -585,13 +659,20 @@ function readOptions(
         return { state: "unknown", reason: "dynamic-word", atIndex: index };
       state.info.set(
         npmInfo(name),
-        negated ? value === "false" : value !== "false",
+        negation !== undefined && (negation.length - 2) % 6 === 3
+          ? value === "false"
+          : value !== "false",
       );
     }
-    if (state.npm && (name === "--call" || name === "-c")) {
+    if (
+      state.npm &&
+      negation === undefined &&
+      (name === "--call" || name === "-c")
+    ) {
       state.callIndex = value === "" ? undefined : index;
     }
-    if (grammar.packageFlags?.includes(matchName)) state.explicitPackage = true;
+    if (negation === undefined && grammar.packageFlags?.includes(matchName))
+      state.explicitPackage = true;
     if (shellMode && grammar.shellModeFlags === true)
       state.shellMode =
         option.unknownValue ||
@@ -604,8 +685,16 @@ function readOptions(
 /** A portable shell atom can identify one command without parsing an embedded program. */
 const shellAtom = /^[a-z\d_./@%+:-]+$/i;
 
-/** An implicit uv request names a tool through a requirement or an interpreter selector. */
+/**
+ * An implicit uv request names a tool through a requirement or an interpreter
+ * selector. Leave concatenated variant selectors such as `python3.14t`
+ * unresolved as executable names.
+ *
+ * @see https://docs.astral.sh/uv/concepts/python-versions/
+ */
 function uvCommand(text: string): string | undefined {
+  if (/^(?:python|pypy|graalpy)\d+(?:\.\d+)*[td]+$/.test(text))
+    return undefined;
   if (/^(?:python|pypy|graalpy)(?:\d+(?:\.\d+)*)?(?:@\d[\w.+-]*)?$/.test(text))
     return "python";
   if (/\.(?:whl|zip|tar(?:\.[a-z\d]+)?|tgz)$/i.test(text)) return undefined;
@@ -717,6 +806,7 @@ function hasLiteralSelectors(
       const option = optionAt(args, scan.index);
       const next = args.argv.at(afterFailure);
       if (
+        phase.configOverrides !== true &&
         result.atIndex === scan.index &&
         option?.value === undefined &&
         option?.unknownValue !== true &&
@@ -796,7 +886,7 @@ export function scanPackageRunner(
     state,
     grammar.options,
     grammar,
-    spec.grammar === "npm-exec" ? argvIndices : undefined,
+    state.npm === undefined ? undefined : argvIndices,
   );
   if (result === "stop") return [];
   if (result !== undefined) return [result];
