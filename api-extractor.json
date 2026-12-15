@@ -15,5 +15,24 @@
   "tsdocMetadata": {
     "enabled": false
   },
-  "newlineKind": "lf"
+  "newlineKind": "lf",
+  "messages": {
+    "compilerMessageReporting": {
+      "default": { "logLevel": "error" }
+    },
+    "extractorMessageReporting": {
+      "default": { "logLevel": "error", "addToApiReportFile": false },
+      "ae-missing-release-tag": {
+        "logLevel": "error",
+        "addToApiReportFile": false
+      },
+      "ae-internal-missing-underscore": {
+        "logLevel": "error",
+        "addToApiReportFile": false
+      }
+    },
+    "tsdocMessageReporting": {
+      "default": { "logLevel": "error", "addToApiReportFile": false }
+    }
+  }
 }

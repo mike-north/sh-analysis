@@ -7,9 +7,15 @@ import type {
   LaunchBoundary,
 } from "./resolve-command-launches.js";
 
-type PreparedArgv = ReturnType<typeof prepareArgv0Resolution>;
-type PackageRunner = Extract<CommandLauncherSpec, { kind: "package-runner" }>;
-type UnknownLaunch = Extract<LaunchBoundary, { state: "unknown" }>;
+/** Resolved argv observations shared between an invocation and its launch ranges. @internal */
+export type PreparedArgv = ReturnType<typeof prepareArgv0Resolution>;
+/** A launcher whose command template is located by a package-runner grammar. @internal */
+export type PackageRunner = Extract<
+  CommandLauncherSpec,
+  { kind: "package-runner" }
+>;
+/** A scan result that cannot locate the launch, with the word that prevents it. @internal */
+export type UnknownLaunch = Extract<LaunchBoundary, { state: "unknown" }>;
 
 /** Option arity and termination within one phase of a runner's argv. */
 interface OptionPhase {
@@ -234,7 +240,7 @@ const uvOptions: OptionPhase = {
 
 const yarnLeading = { argFlags: ["--cwd"], stopFlags: helpAndVersion };
 
-/** Literal subcommand selectors and their option phases share frozen defaults. */
+/** Literal subcommand selectors and their option phases share frozen defaults. @internal */
 export const PACKAGE_RUNNER_GRAMMARS = deepFreeze({
   npx: {
     options: npxOptions,
@@ -289,6 +295,11 @@ export const PACKAGE_RUNNER_GRAMMARS = deepFreeze({
   },
 } satisfies Record<PackageRunner["grammar"], RunnerGrammar>);
 
+/**
+ * Default package-runner launchers: each entry names the executables and literal
+ * subcommand selectors that choose one grammar in {@link PACKAGE_RUNNER_GRAMMARS}.
+ * @internal
+ */
 export const PACKAGE_RUNNER_LAUNCHERS: readonly PackageRunner[] = [
   { kind: "package-runner", names: ["npx"], grammar: "npx" },
   {
@@ -879,6 +890,7 @@ function hasLiteralSelectors(
  * A selected grammar returns its observations. A leading uncertainty with
  * literal selector evidence is tentative until all candidate grammars have
  * had a chance to select the subcommand.
+ * @internal
  */
 export function scanPackageRunner(
   args: PreparedArgv,

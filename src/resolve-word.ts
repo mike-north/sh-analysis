@@ -173,19 +173,19 @@ export interface ResolveWordOptions {
   readonly filenameGeneration?: boolean;
 }
 
-/** Literal text determined without running any expansion. */
-interface PartOk {
+/** Literal text determined without running any expansion. @internal */
+export interface PartOk {
   readonly ok: true;
   readonly text: string;
 }
-/** A fragment that prevents a reliable whole-word text claim. */
-interface PartFail {
+/** A fragment that prevents a reliable whole-word text claim. @internal */
+export interface PartFail {
   readonly ok: false;
   readonly reason: WordResolutionReason;
   readonly truncatesWord?: true;
 }
-/** Internal resolution preserves the first reason text cannot be determined. */
-type PartResult = PartOk | PartFail;
+/** Internal resolution preserves the first reason text cannot be determined. @internal */
+export type PartResult = PartOk | PartFail;
 
 /** Immediate quoting context for interpreting syntax-provided Lit text. @internal */
 export type WordQuoting = "unquoted" | "dblquoted" | "unknown";
@@ -198,8 +198,8 @@ export interface FilenameExpansionStart {
   readonly reason: "tilde" | "expansion";
 }
 
-/** The start of a value within an unquoted literal part. */
-interface AssignmentValueStart {
+/** The start of a value within an unquoted literal part. @internal */
+export interface AssignmentValueStart {
   readonly part: number;
   readonly offset: number;
 }
