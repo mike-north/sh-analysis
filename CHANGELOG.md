@@ -1,5 +1,17 @@
 # sh-analysis
 
+## 0.6.0
+
+### Minor Changes
+
+- [#40](https://github.com/mike-north/sh-analysis/pull/40) [`093571b`](https://github.com/mike-north/sh-analysis/commit/093571b2a257211495c822919baa5de8b0d42aa7) Thanks [@mike-north](https://github.com/mike-north)! - Report package-runner launches through `resolveCommandLaunches` with source argument indices and explicit uncertainty for package-selected executables.
+
+  Subcommand-based runners require literal launch selectors. The pnpm 12 grammars cover recursive aliases, workspace filters, and package options before or after `dlx`. The Bun package-runner grammar recognizes `--no-env-file` and other Bun 1.4 flags.
+
+  The npm grammar handles Boolean configuration flags alongside value-taking options, and the pnpm grammar accepts both bare and attached `--config.<key>` overrides.
+
+  The uv tool grammar distinguishes package requests from Python script operands.
+
 ## 0.5.0
 
 ### Minor Changes
