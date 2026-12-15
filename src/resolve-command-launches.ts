@@ -191,7 +191,7 @@ export type CommandLaunch = {
     }
 );
 
-/** A launcher scan uses filtered argv indices until it attaches source provenance. */
+/** A launcher scan uses filtered argv indices until it attaches source provenance. @internal */
 export type LaunchBoundary =
   | {
       readonly state: "located";

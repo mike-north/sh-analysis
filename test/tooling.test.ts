@@ -165,6 +165,12 @@ export const safe = 1;
             `${path}: missing ${rule}: ${lint.stdout}`,
           );
         }
+        // Release tags are required where API Extractor reads declarations, not in tests.
+        assert.equal(
+          rules.includes("@api-extractor-tools/missing-release-tag"),
+          path.startsWith(join(project, "src")),
+          `${path}: ${lint.stdout}`,
+        );
       }
 
       for (const path of paths)
@@ -194,9 +200,9 @@ export const safe = 1;
         writeFileSync(
           path,
           `
-/** A callback fixture demonstrates the narrowly documented exception. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- This callback boundary intentionally accepts every JavaScript argument type.
-export type ICallback = (...args: any[]) => unknown;
+/** A callback fixture demonstrates the narrowly documented exception. @internal */ export type ICallback = (...args: any[]) => unknown;
+/** A tagged export demonstrates the release-tag requirement for source modules. @internal */
 export function narrow(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
@@ -251,6 +257,37 @@ void test("API review check rejects a new public export without rewriting the ap
     assert.notEqual(check.status, 0, check.stdout + check.stderr);
     assert.match(check.stdout + check.stderr, /API report|API signature/);
     assert.equal(readFileSync(reportPath, "utf8"), approved);
+  } finally {
+    writeFileSync(join(project, "src/index.ts"), entry);
+    const rebuild = run("pnpm", ["build"]);
+    assert.equal(rebuild.status, 0, rebuild.stdout + rebuild.stderr);
+  }
+});
+
+void test("API review check rejects an untagged export and an internal export without an underscore", () => {
+  const entry = readFileSync(join(project, "src/index.ts"), "utf8");
+  try {
+    for (const [declaration, message] of [
+      [
+        "/** An export without a release tag has no stated audience. */\nexport declare const toolingFixture: string;\n",
+        "ae-missing-release-tag",
+      ],
+      [
+        "/** An internal export must be recognizable by its name. @internal */\nexport declare const toolingFixture: string;\n",
+        "ae-internal-missing-underscore",
+      ],
+    ] as const) {
+      writeFileSync(join(project, "src/index.ts"), `${entry}\n${declaration}`);
+      const build = run("pnpm", ["build"]);
+      assert.equal(build.status, 0, build.stdout + build.stderr);
+      const check = run("pnpm", ["check:api-report"]);
+      assert.notEqual(check.status, 0, check.stdout + check.stderr);
+      assert.ok(
+        (check.stdout + check.stderr).includes(`Error: `) &&
+          (check.stdout + check.stderr).includes(`(${message})`),
+        check.stdout + check.stderr,
+      );
+    }
   } finally {
     writeFileSync(join(project, "src/index.ts"), entry);
     const rebuild = run("pnpm", ["build"]);
