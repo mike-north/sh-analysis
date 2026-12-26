@@ -218,6 +218,13 @@ describe("builtin wrappers after another wrapper", () => {
         "0:builtin",
         "1:env",
       ]);
+      // `command` restores external lookup.
+      expect(chain("builtin command env tool", dialect)).toEqual([
+        "0:builtin",
+        "1:command",
+        "2:env",
+        "3:tool",
+      ]);
       expect(chain("env builtin cd", dialect)).toEqual(["0:env", "1:builtin"]);
     },
   );

@@ -349,13 +349,16 @@ export const DEFAULT_TRANSPARENT_WRAPPERS: readonly WrapperSpec[] = deepFreeze([
     shellBuiltin: true,
     noArgFlags: ["-p"],
     stopsChainFlags: ["-v", "-V"],
+    // Set explicitly so that `builtin command env tool` reaches `env` and `tool`.
+    commandLookup: "shell",
     // Zsh `command noglob tool` looks for a program named `noglob`.
     commandLookupByDialect: { zsh: "executable" },
   },
 
   // `builtin name [arguments]` — Bash Reference Manual §4.2. It runs only
   // builtins, so `builtin env tool` fails rather than running `tool`. Whether
-  // the last name is a builtin is not checked.
+  // the last name is a builtin is not checked. The entry also applies in POSIX
+  // mode, although dash has no `builtin`.
   { names: ["builtin"], shellBuiltin: true, commandLookup: "builtin" },
 
   // `exec [-cl] [-a name] [command [arguments]]` — Bash Reference Manual
