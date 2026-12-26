@@ -260,6 +260,7 @@ export interface WrapperSpec {
     readonly argFlags?: readonly string[];
     readonly assignmentOperands?: "shell-identifier" | "env" | "sudo";
     readonly commandLookup?: "shell" | "executable" | "builtin";
+    readonly commandLookupByDialect?: Readonly<Partial<Record<NonNullable<ResolveWordOptions["dialect"]>, "shell" | "executable" | "builtin">>>;
     readonly dialects?: readonly NonNullable<ResolveWordOptions["dialect"]>[];
     readonly loneDashEndsOptions?: boolean;
     readonly names: readonly string[];
@@ -271,6 +272,7 @@ export interface WrapperSpec {
     readonly positionalOperandPattern?: RegExp;
     readonly positionalOperandsBeforeCommand?: number;
     readonly positionalOperandsEndOptions?: boolean;
+    readonly requiresOption?: boolean;
     readonly reservedWord?: boolean;
     readonly shellBuiltin?: boolean;
     readonly stopsChainFlags?: readonly string[];

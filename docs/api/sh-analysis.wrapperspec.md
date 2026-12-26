@@ -102,6 +102,23 @@ Omission keeps the lookup in effect for the wrapper's own name. Set `'executable
 </td></tr>
 <tr><td>
 
+[commandLookupByDialect?](./sh-analysis.wrapperspec.commandlookupbydialect.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+Readonly&lt;Partial&lt;Record&lt;NonNullable&lt;[ResolveWordOptions](./sh-analysis.resolvewordoptions.md)<!-- -->\["dialect"\]&gt;, "shell" \| "executable" \| "builtin"&gt;&gt;&gt;
+
+</td><td>
+
+_(Optional)_ Overrides [WrapperSpec.commandLookup](./sh-analysis.wrapperspec.commandlookup.md) in the listed dialects. For example, `exec` finds an executable in Bash but still finds builtins in Zsh.
+
+</td></tr>
+<tr><td>
+
 [dialects?](./sh-analysis.wrapperspec.dialects.md)
 
 </td><td>
@@ -114,7 +131,7 @@ readonly NonNullable&lt;[ResolveWordOptions](./sh-analysis.resolvewordoptions.md
 
 </td><td>
 
-_(Optional)_ Dialects in which this entry applies. Omission applies it always. An entry that lists the active dialect takes precedence over one that lists none, regardless of table order. Without a known dialect, only entries that omit this field match.
+_(Optional)_ Dialects in which this entry applies. Omission applies it always. Without a known dialect, only entries that omit this field match.
 
 </td></tr>
 <tr><td>
@@ -297,6 +314,23 @@ _(Optional)_ Whether the first positional operand ends option parsing. Then a la
 </td></tr>
 <tr><td>
 
+[requiresOption?](./sh-analysis.wrapperspec.requiresoption.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+boolean
+
+</td><td>
+
+_(Optional)_ Whether the wrapper rejects a command that no option precedes, reported as `'rejected-invocation'` at the command word. GNU `stdbuf tool` fails because it names no buffering mode. Defaults to false.
+
+</td></tr>
+<tr><td>
+
 [reservedWord?](./sh-analysis.wrapperspec.reservedword.md)
 
 </td><td>
@@ -309,7 +343,7 @@ boolean
 
 </td><td>
 
-_(Optional)_ Whether the name is a reserved word, recognized only when written without quotes or escapes at the start of the command, or after another reserved word. Models Zsh `nocorrect`<!-- -->: in `noglob nocorrect tool` the shell looks for a command named `nocorrect`<!-- -->. Defaults to false.
+_(Optional)_ Whether the name is a reserved word, recognized only when written without quotes or escapes at the start of the command, or after another reserved word. Shell assignments can follow it, as in `nocorrect A=1 tool`<!-- -->. Models Zsh `nocorrect`<!-- -->: in `noglob nocorrect tool` the shell looks for a command named `nocorrect`<!-- -->. Defaults to false.
 
 </td></tr>
 <tr><td>
@@ -326,7 +360,7 @@ boolean
 
 </td><td>
 
-_(Optional)_ Whether this wrapper represents a shell builtin rather than an external utility. A path cannot reach a builtin: `/tmp/command` names an external executable, so its arguments must not be interpreted as builtin operands. When true, only exact entries in [WrapperSpec.names](./sh-analysis.wrapperspec.names.md) match; the absolute-path final-segment fallback is disabled. Explicitly listed path entries still match exactly. False or omitted preserves utility matching. The defaults mark `command`<!-- -->, `exec` and the Zsh precommand modifiers; custom tables may mark their own builtins.
+_(Optional)_ Whether this wrapper represents a shell builtin rather than an external utility. A path cannot reach a builtin: `/tmp/command` names an external executable, so its arguments must not be interpreted as builtin operands. When true, only exact entries in [WrapperSpec.names](./sh-analysis.wrapperspec.names.md) match; the absolute-path final-segment fallback is disabled. Explicitly listed path entries still match exactly. False or omitted preserves utility matching. The defaults mark `command`<!-- -->, `exec`<!-- -->, `builtin` and the Zsh precommand modifiers; custom tables may mark their own builtins.
 
 A builtin is recognized only where the shell itself looks up the command. `env command tool` runs an external program named `command`<!-- -->, so the chain ends there. See [WrapperSpec.commandLookup](./sh-analysis.wrapperspec.commandlookup.md)<!-- -->.
 

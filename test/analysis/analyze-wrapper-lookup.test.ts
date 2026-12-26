@@ -95,9 +95,23 @@ describe("timeout DURATION", () => {
     "0x1p3",
     "inf",
     "infinityd",
+    "-- -.0",
+    "-- -0x0",
+    "-- -0e5",
     "' 5'",
   ])("accepts the duration %s", (duration) => {
-    expect(chain(`timeout ${duration} tool`).at(-1)).toBe("2:tool");
+    expect(chain(`timeout ${duration} tool`).at(-1)).toMatch(/:tool$/u);
+  });
+
+  it("checks a long malformed duration in linear time", () => {
+    // Quadratic matching takes minutes at this length.
+    const digits = "1".repeat(200_000);
+    expect(chain(`timeout ${digits}x tool`).at(-1)).toBe(
+      "1:<rejected-invocation>",
+    );
+    expect(chain(`timeout 0x${digits}x tool`).at(-1)).toBe(
+      "1:<rejected-invocation>",
+    );
   });
 
   it.each(["''", "nan", "5M", "5ms", "'5 '", "1,5", "1e", "0x", "."])(
@@ -135,6 +149,7 @@ describe("option operands of uncertain extent", () => {
     ["sudo -u $user tool", "2:<expansion>"],
     ["env -C * tool", "2:<glob>"],
     ['exec -a "${names[@]}" tool', "2:<expansion>"],
+    [`a=(); declare -n r='a[@]'; exec -a "$r" tool`, "2:<expansion>"],
     // A quoted scalar is one argument even when empty.
     ['exec -a "$name" tool', "3:tool"],
     ['sudo -u "$(id -un)" tool', undefined],
@@ -163,6 +178,10 @@ describe("option operands of uncertain extent", () => {
     ["sudo -u $user tool", "2:<expansion>"],
     ['sudo -u "$@" tool', "2:<expansion>"],
     ['sudo -u "${names[@]}" tool', "2:<expansion>"],
+    ['sudo -u "$1" tool', "3:tool"],
+    ['env -C "$d"/sub tool', "3:tool"],
+    ['env -C pre"$d" tool', "3:tool"],
+    ['env -C "${d:-x}" tool', "3:tool"],
   ])("Zsh: %s", (source, expected) => {
     expect(chain(source, "zsh").at(-1)).toBe(expected);
   });
@@ -189,6 +208,50 @@ describe("builtin wrappers after another wrapper", () => {
     ],
   ])("%s (%s)", (source, dialect, expected) => {
     expect(chain(source, dialect)).toEqual(expected);
+  });
+
+  it.each(["bash", "zsh", undefined] as const)(
+    "builtin runs only builtins (%s)",
+    (dialect) => {
+      expect(chain("builtin cd /tmp", dialect)).toEqual(["0:builtin", "1:cd"]);
+      expect(chain("builtin env tool", dialect)).toEqual([
+        "0:builtin",
+        "1:env",
+      ]);
+      expect(chain("env builtin cd", dialect)).toEqual(["0:env", "1:builtin"]);
+    },
+  );
+
+  it("uses the first entry for a name, in every dialect", () => {
+    const names = DEFAULT_TRANSPARENT_WRAPPERS.flatMap((spec) => spec.names);
+    // Consumers merge tables by name, so each name has one default entry.
+    expect(new Set(names).size).toBe(names.length);
+    const custom: WrapperSpec = {
+      names: ["exec"],
+      shellBuiltin: true,
+      noArgFlags: ["-z"],
+    };
+    for (const dialect of [undefined, "bash", "mksh", "zsh"] as const) {
+      expect(
+        chain("exec -z tool", dialect, {
+          transparentWrappers: [custom, ...DEFAULT_TRANSPARENT_WRAPPERS],
+        }),
+      ).toEqual(["0:exec", "2:tool"]);
+    }
+  });
+
+  it("matches a stateful caller pattern from the start each time", () => {
+    expect(
+      chain("w 1 2 tool", undefined, {
+        transparentWrappers: [
+          {
+            names: ["w"],
+            positionalOperandsBeforeCommand: 2,
+            positionalOperandPattern: /^\d$/gu,
+          },
+        ],
+      }),
+    ).toEqual(["0:w", "3:tool"]);
   });
 
   it("follows builtins after a custom wrapper unless it looks up an executable", () => {
@@ -234,6 +297,8 @@ describe("Zsh precommand modifiers", () => {
     ["nocorrect noglob git", ["0:nocorrect", "1:noglob", "2:git"]],
     ["nocorrect nocorrect git", ["0:nocorrect", "1:nocorrect", "2:git"]],
     ["nocorrect A=1 git", ["0:nocorrect", "2:git"]],
+    ["nocorrect A+=1 B=$x git", ["0:nocorrect", "3:git"]],
+    ['nocorrect "A=1" git', ["0:nocorrect", "1:A=1"]],
     ["A=1 nocorrect git", ["0:nocorrect", "1:git"]],
     ["noglob nocorrect git", ["0:noglob", "1:nocorrect"]],
     ['"nocorrect" git', ["0:nocorrect"]],
@@ -242,7 +307,7 @@ describe("Zsh precommand modifiers", () => {
     expect(chain(source, "zsh")).toEqual(expected);
   });
 
-  it.each(["noglob", "nocorrect", "-", "builtin"])(
+  it.each(["noglob", "nocorrect", "-"])(
     "%s is an ordinary command name outside Zsh",
     (name) => {
       expect(chain(`${name} git status`)).toEqual([`0:${name}`]);
@@ -266,6 +331,9 @@ describe("sudo long options and stdbuf", () => {
     ["stdbuf -oL git status", ["0:stdbuf", "2:git"]],
     ["stdbuf -o L -e0 git status", ["0:stdbuf", "4:git"]],
     ["stdbuf --output=L -- git status", ["0:stdbuf", "3:git"]],
+    // stdbuf exits when no option names a buffering mode.
+    ["stdbuf git status", ["0:stdbuf", "1:<rejected-invocation>"]],
+    ["stdbuf -- git status", ["0:stdbuf", "2:<rejected-invocation>"]],
     ["stdbuf -x git", ["0:stdbuf", "1:<unknown-flag>"]],
     ["env -S 'git status'", ["0:env", "1:<embedded-command>"]],
   ])("%s", (source, expected) => {
@@ -292,6 +360,11 @@ describe("commands launched by xargs", () => {
     ['xargs "$opt" git status', "dynamic-word"],
     // xargs and the wrappers it runs look up executables.
     ["xargs env command git", [1, { static: true, text: "command" }]],
+    // The replacement can be an assignment, so env need not see a command.
+    [
+      "xargs -I {} env -0 {}",
+      [3, { static: false, reason: "replacement-string" }],
+    ],
     ["xargs command git", [1, { static: true, text: "command" }]],
   ])("%s", (source, expected) => {
     expect(launch(source)).toEqual(expected);
@@ -301,6 +374,9 @@ describe("commands launched by xargs", () => {
 describe("wrapper table validation", () => {
   it.each([
     ["commandLookup", "path"],
+    ["commandLookupByDialect", { zsh: "path" }],
+    ["commandLookupByDialect", { fish: "shell" }],
+    ["requiresOption", 1],
     ["dialects", []],
     ["dialects", ["fish"]],
     ["reservedWord", "yes"],

@@ -214,9 +214,9 @@ console.log(resolveArgv0(site));
 `assignmentsSkipped` counts shell assignments in front of the command itself (`FOO=1 make`), not
 a wrapper's own operands such as `env PATH=…`.
 
-The default wrappers are `command`, `exec`, `env`, `nohup`, `nice`, `time`, `timeout`, `stdbuf`
+The default wrappers are `command`, `builtin`, `exec`, `env`, `nohup`, `nice`, `time`, `timeout`, `stdbuf`
 and `sudo` (`DEFAULT_TRANSPARENT_WRAPPERS`). With the Zsh dialect they also include the precommand
-modifiers `noglob`, `nocorrect`, `builtin` and `-`. The table is frozen. Pass a replacement `transparentWrappers`
+modifiers `noglob`, `nocorrect` and `-`. The table is frozen. Pass a replacement `transparentWrappers`
 array to add or drop entries, or an empty array to disable wrapper following.
 
 Builtins are followed only where the shell looks up the command. `env command tool` runs an

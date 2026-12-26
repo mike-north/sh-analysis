@@ -4,7 +4,7 @@
 
 ## WrapperSpec.dialects property
 
-Dialects in which this entry applies. Omission applies it always. An entry that lists the active dialect takes precedence over one that lists none, regardless of table order. Without a known dialect, only entries that omit this field match.
+Dialects in which this entry applies. Omission applies it always. Without a known dialect, only entries that omit this field match.
 
 **Signature:**
 

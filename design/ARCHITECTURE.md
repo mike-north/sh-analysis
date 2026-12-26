@@ -187,6 +187,7 @@ it. Zsh precommand modifiers apply only with the Zsh dialect.
 A wrapper option's separate operand must supply exactly one argument. An
 operand such as `"$@"` or an unquoted parameter ends the chain, since the next
 word could be the operand. Without a dialect, Bash field bounds decide this.
+`builtin name` resolves to the name without checking that such a builtin exists.
 Option values are not validated, except `timeout`'s duration.
 
 `resolveArgv0`'s `effective` result currently combines two questions: which

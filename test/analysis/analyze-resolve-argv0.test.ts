@@ -167,18 +167,18 @@ describe("resolveArgv0 — criterion 1: each default wrapper follows to its wrap
     // added to the table without a matching `it` above should be
     // immediately obvious from this failing count, rather than silently
     // shipping without man-page-derived coverage.
-    // `stdbuf` and the dialect-specific entries are covered in
+    // `builtin`, `stdbuf` and the dialect-specific entries are covered in
     // `analyze-wrapper-lookup.test.ts`.
     expect(
       DEFAULT_TRANSPARENT_WRAPPERS.filter(
         ({ dialects }) => dialects === undefined,
       ),
-    ).toHaveLength(9);
+    ).toHaveLength(10);
     expect(
       DEFAULT_TRANSPARENT_WRAPPERS.filter(
         ({ dialects }) => dialects !== undefined,
       ),
-    ).toHaveLength(6);
+    ).toHaveLength(2);
   });
 });
 

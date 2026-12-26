@@ -4,7 +4,7 @@
 
 ## WrapperSpec.reservedWord property
 
-Whether the name is a reserved word, recognized only when written without quotes or escapes at the start of the command, or after another reserved word. Models Zsh `nocorrect`<!-- -->: in `noglob nocorrect tool` the shell looks for a command named `nocorrect`<!-- -->. Defaults to false.
+Whether the name is a reserved word, recognized only when written without quotes or escapes at the start of the command, or after another reserved word. Shell assignments can follow it, as in `nocorrect A=1 tool`<!-- -->. Models Zsh `nocorrect`<!-- -->: in `noglob nocorrect tool` the shell looks for a command named `nocorrect`<!-- -->. Defaults to false.
 
 **Signature:**
 

@@ -16,13 +16,13 @@ Wrappers can skip an assignment with a fixed scalar prefix and a quoted value co
 
 3. The wrapper would reject the invocation, so nothing runs: `timeout nope tool` and GNU `env -0 tool` report `'rejected-invocation'`<!-- -->.
 
-Builtin wrappers are followed only where the shell looks up the command: `env command tool` resolves to an external program named `command`<!-- -->. Zsh precommand modifiers (`noglob`<!-- -->, `nocorrect`<!-- -->, `builtin`<!-- -->, `-`<!-- -->) need the Zsh dialect.
+Builtin wrappers are followed only where the shell looks up the command: `env command tool` resolves to an external program named `command`<!-- -->. Zsh precommand modifiers (`noglob`<!-- -->, `nocorrect`<!-- -->, `-`<!-- -->) need the Zsh dialect.
 
 Wrapper names are assumed to have their usual meaning. A function or alias that shadows one (`env() { :; }; env tool`<!-- -->) is not detected, and resolution still follows the name as the utility or builtin.
 
 Known limits: the table models common option spellings, not a full emulation of each shell's option parser. Unusual spellings can be misclassified in either direction:
 
-- Bash/sh single-dash long options after a short option, e.g. `bash -e -rcfile M`<!-- -->. - `ksh -c +c M`<!-- -->, or a dynamic word after `-c` that expands to an option. - mksh's selector-bearing operands in `mksh -o -c M` and `mksh -o +c M`<!-- -->. - A lone `+` before `-c`<!-- -->, e.g. `bash + -c M`<!-- -->. - Zsh grammar switches, e.g. `zsh -o shoptionletters -b -c M`<!-- -->.
+- Bash/sh single-dash long options after a short option, e.g. `bash -e -rcfile M`<!-- -->. - `ksh -c +c M`<!-- -->, or a dynamic word after `-c` that expands to an option. - mksh's selector-bearing operands in `mksh -o -c M` and `mksh -o +c M`<!-- -->. - A lone `+` before `-c`<!-- -->, e.g. `bash + -c M`<!-- -->. - Zsh `exec` options after a modifier chain that includes `-`<!-- -->, e.g. `- exec -- M`<!-- -->, where Zsh runs a command named `--`<!-- -->. - Zsh grammar switches, e.g. `zsh -o shoptionletters -b -c M`<!-- -->.
 
 `VAR=val` shell-assignment prefixes on the `CallExpr` itself (`CommandSite.node.Assigns`<!-- -->, e.g. `FOO=bar rm x`<!-- -->) are always skipped and counted in [Argv0Resolution.assignmentsSkipped](./sh-analysis.argv0resolution.assignmentsskipped.md) — a mechanism distinct from a wrapper's own `VAR=val` \*operands\* (`env A=1 rm x`<!-- -->, `sudo A=1 rm x`<!-- -->), which [WrapperSpec.assignmentOperands](./sh-analysis.wrapperspec.assignmentoperands.md) handles per-wrapper.
 
