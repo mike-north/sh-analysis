@@ -8,6 +8,8 @@ Exact flag tokens that take an operand (e.g. `-u user`<!-- -->, `-n 10`<!-- -->)
 
 - Separate word: `-u user` (both words skipped). - Attached short form: `-uuser` (one word — everything after the flag character is the operand text, exactly like real getopt). - Clustered with preceding no-operand short flags: `-Eu user`<!-- -->/`-Euuser` (`-E` from [WrapperSpec.noArgFlags](./sh-analysis.wrapperspec.noargflags.md)<!-- -->, `-u` from here) — see [resolveArgv0()](./sh-analysis.resolveargv0.md)<!-- -->'s doc comment for the clustering algorithm. - Attached long form (only for an entry starting with `--`<!-- -->): `--long-flag=value` (one word).
 
+An operand in its own word must supply exactly one argument. When it might not (`sudo -u $user cmd`<!-- -->, `exec -a "$@" cmd`<!-- -->), the word after it could be the operand, so the chain ends at the uncertain operand word.
+
 Any of these forms is recognized without a separate `WrapperSpec` field — the shapes are derived structurally from `argFlags` and `noArgFlags` together, matching how real short-option parsing works, rather than needing to be spelled out per wrapper.
 
 **Signature:**

@@ -31,9 +31,9 @@ describe("resolveArgv0 argument provenance", () => {
     chain: readonly string[];
   }>([
     {
-      source: "nohup env A=1 command rm x",
-      indices: [0, 1, 3, 4],
-      chain: ["nohup", "env", "command", "rm"],
+      source: "command nohup env A=1 rm x",
+      indices: [0, 1, 2, 4],
+      chain: ["command", "nohup", "env", "rm"],
     },
     { source: "retry -n 3 curl x", indices: [0, 3], chain: ["retry", "curl"] },
     { source: "sudo -uuser rm x", indices: [0, 2], chain: ["sudo", "rm"] },

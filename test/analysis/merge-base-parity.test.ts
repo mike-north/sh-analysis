@@ -45,6 +45,28 @@ function compare(
   );
 }
 
+/**
+ * The baseline followed the `command` builtin after an external wrapper. `env`
+ * and `nohup` look up an executable of that name, so those chains now end there.
+ */
+function endingAtExternalCommand(row: unknown): unknown {
+  const { chain, chainIndices, ...rest } = object(row);
+  const words = objects(chain);
+  const end = words.findIndex(
+    ({ text }, index) =>
+      text === "command" &&
+      ["env", "nohup"].includes(String(words[index - 1]?.text)),
+  );
+  if (end === -1) return row;
+  assert.ok(Array.isArray(chainIndices));
+  return {
+    ...rest,
+    chain: words.slice(0, end + 1),
+    chainIndices: chainIndices.slice(0, end + 1),
+    effective: words[end],
+  };
+}
+
 /** Compare each row separately so word and command mismatches stay legible. */
 function compareRows(
   actual: readonly unknown[],
@@ -91,7 +113,7 @@ it("matches merge-base word resolution, inventory and argv0 without a dialect", 
     );
     compareRows(
       actual.argv0,
-      expected.argv0,
+      objects(expected.argv0).map(endingAtExternalCommand),
       caseIndex,
       script,
       "resolveArgv0",

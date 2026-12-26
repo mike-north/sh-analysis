@@ -21,7 +21,7 @@ export interface Argv0Resolution {
 }
 
 // @public
-export type Argv0UnresolvedReason = "unknown-flag" | "embedded-command" | "ambiguous-assignment" | "replacement-string";
+export type Argv0UnresolvedReason = "unknown-flag" | "embedded-command" | "ambiguous-assignment" | "rejected-invocation" | "replacement-string";
 
 // @public
 export interface Argv0UnresolvedWord {
@@ -259,11 +259,19 @@ export type WordResolutionReason = "expansion" | "tilde" | "glob" | "brace" | "l
 export interface WrapperSpec {
     readonly argFlags?: readonly string[];
     readonly assignmentOperands?: "shell-identifier" | "env" | "sudo";
+    readonly commandLookup?: "shell" | "executable" | "builtin";
+    readonly dialects?: readonly NonNullable<ResolveWordOptions["dialect"]>[];
     readonly loneDashEndsOptions?: boolean;
     readonly names: readonly string[];
     readonly noArgFlagPattern?: RegExp;
     readonly noArgFlags?: readonly string[];
+    readonly noCommandFlags?: readonly string[];
+    readonly noOptions?: boolean;
+    readonly optionalArgFlags?: readonly string[];
+    readonly positionalOperandPattern?: RegExp;
     readonly positionalOperandsBeforeCommand?: number;
+    readonly positionalOperandsEndOptions?: boolean;
+    readonly reservedWord?: boolean;
     readonly shellBuiltin?: boolean;
     readonly stopsChainFlags?: readonly string[];
     readonly unresolvableFlags?: readonly string[];

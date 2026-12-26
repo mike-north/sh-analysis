@@ -167,7 +167,18 @@ describe("resolveArgv0 — criterion 1: each default wrapper follows to its wrap
     // added to the table without a matching `it` above should be
     // immediately obvious from this failing count, rather than silently
     // shipping without man-page-derived coverage.
-    expect(DEFAULT_TRANSPARENT_WRAPPERS).toHaveLength(8);
+    // `stdbuf` and the dialect-specific entries are covered in
+    // `analyze-wrapper-lookup.test.ts`.
+    expect(
+      DEFAULT_TRANSPARENT_WRAPPERS.filter(
+        ({ dialects }) => dialects === undefined,
+      ),
+    ).toHaveLength(9);
+    expect(
+      DEFAULT_TRANSPARENT_WRAPPERS.filter(
+        ({ dialects }) => dialects !== undefined,
+      ),
+    ).toHaveLength(6);
   });
 });
 
@@ -275,21 +286,21 @@ describe("resolveArgv0 — criterion 4: the wrapper table is data, not policy (c
 });
 
 describe("resolveArgv0 — criterion 5: nesting through multiple wrappers in one argv, in order", () => {
-  it("nohup env A=1 command rm x -> chain [nohup, env, command, rm], effective rm", () => {
-    const resolution = resolveArgv0(site("nohup env A=1 command rm x"));
-    expect(chainSummary(resolution)).toEqual(["nohup", "env", "command", "rm"]);
+  it("command nohup env A=1 rm x -> chain [command, nohup, env, rm], effective rm", () => {
+    const resolution = resolveArgv0(site("command nohup env A=1 rm x"));
+    expect(chainSummary(resolution)).toEqual(["command", "nohup", "env", "rm"]);
     expect(resolution.effective).toEqual({ static: true, text: "rm" });
     expect(resolution.assignmentsSkipped).toBe(0);
   });
 
-  it("a five-deep nesting order is followed exactly (sudo env nice nohup command rm)", () => {
-    const resolution = resolveArgv0(site("sudo env nice nohup command rm x"));
+  it("a five-deep nesting order is followed exactly (command sudo env nice nohup rm)", () => {
+    const resolution = resolveArgv0(site("command sudo env nice nohup rm x"));
     expect(chainSummary(resolution)).toEqual([
+      "command",
       "sudo",
       "env",
       "nice",
       "nohup",
-      "command",
       "rm",
     ]);
     expect(resolution.effective).toEqual({ static: true, text: "rm" });
@@ -365,10 +376,10 @@ describe("resolveArgv0 — an unrecognized flag-shaped word never becomes the ef
     ["nice -x rm x", "nice"],
     [sh`"time" -x rm x`, "time"],
     ["timeout -x rm x", "timeout"],
-    // sudo(8) -h documents both of these as real options this table
-    // deliberately doesn't model (see sudo's table-entry comment).
+    // sudo(8) documents both spellings of this option. The table
+    // deliberately doesn't model it (see sudo's table-entry comment).
     ["sudo -D /tmp rm x", "sudo"],
-    ["sudo --preserve-env=HOME rm x", "sudo"],
+    ["sudo --chdir=/tmp rm x", "sudo"],
     // GNU env(1) --help documents --default-signal (optional-argument
     // long form), not modeled by this table at all.
     ["env --default-signal rm x", "env"],
