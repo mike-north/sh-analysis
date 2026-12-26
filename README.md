@@ -214,9 +214,15 @@ console.log(resolveArgv0(site));
 `assignmentsSkipped` counts shell assignments in front of the command itself (`FOO=1 make`), not
 a wrapper's own operands such as `env PATH=…`.
 
-The default wrappers are `command`, `exec`, `env`, `nohup`, `nice`, `time`, `timeout` and `sudo`
-(`DEFAULT_TRANSPARENT_WRAPPERS`). The table is frozen. Pass a replacement `transparentWrappers`
+The default wrappers are `command`, `builtin`, `exec`, `env`, `nohup`, `nice`, `time`, `timeout`, `stdbuf`
+and `sudo` (`DEFAULT_TRANSPARENT_WRAPPERS`). With the Zsh dialect they also include the precommand
+modifiers `noglob`, `nocorrect` and `-`. The table is frozen. Pass a replacement `transparentWrappers`
 array to add or drop entries, or an empty array to disable wrapper following.
+
+Builtins are followed only where the shell looks up the command. `env command tool` runs an
+external program named `command`, so `effective` is `command`. Wrapper names are assumed to have
+their usual meaning: a function or alias that redefines one, as in `env() { :; }; env tool`, is
+not detected.
 
 ### Find commands launched by utilities and package runners
 
@@ -314,6 +320,7 @@ up `PATH`. When the answer depends on run time, you get `static: false` and a re
 | `{ static: false, reason: "embedded-command" }`     | The command is inside a string, as in `bash -c '…'` or `env -S '…'`                 |
 | `{ static: false, reason: "unknown-flag" }`         | A wrapper flag isn't modelled, so the wrapped command can't be located              |
 | `{ static: false, reason: "ambiguous-assignment" }` | `env '=value'` behaves differently across `env` implementations                     |
+| `{ static: false, reason: "rejected-invocation" }`  | The wrapper exits with a usage error, as in `timeout nope tool` or `env -0 tool`    |
 
 A few more things to keep in mind:
 

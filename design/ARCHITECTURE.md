@@ -178,6 +178,18 @@ boolean shorthand: a table that still supplies the removed
 `skipAssignmentOperands` field is rejected with
 `ShAnalyzeInvalidWrapperSpecError` before any matching, as are malformed tables.
 
+Wrapper resolution assumes that wrapper names keep their usual meaning.
+Functions and aliases that shadow a wrapper, such as `env() { :; }`, are not
+detected. Each wrapper declares how it looks up its command. An external utility
+or Bash `exec` looks for an executable, so shell builtins are not followed after
+it. Zsh precommand modifiers apply only with the Zsh dialect.
+
+A wrapper option's separate operand must supply exactly one argument. An
+operand such as `"$@"` or an unquoted parameter ends the chain, since the next
+word could be the operand. Without a dialect, Bash field bounds decide this.
+`builtin name` resolves to the name without checking that such a builtin exists.
+Option values are not validated, except `timeout`'s duration.
+
 `resolveArgv0`'s `effective` result currently combines two questions: which
 executable word a wrapper chain reaches, and whether that executable runs a
 program embedded in its arguments. See

@@ -599,6 +599,44 @@ function quotedValueIsScalar(
 }
 
 /**
+ * Whether a wrapper option's operand word supplies exactly one argument, so the
+ * scan can step over it. An empty `"$@"` or unquoted parameter would make the
+ * following word the operand instead. Without a dialect, Bash bounds apply.
+ * {@link describeWord} gives every Zsh parameter a zero minimum, but a quoted
+ * or literal part guarantees a field, so only the maximum matters there.
+ * A quoted nameref to an array's `[@]` can supply any number of fields.
+ * @internal
+ */
+export function occupiesOneField(
+  word: Node | null | undefined,
+  dialect: ResolveWordOptions["dialect"],
+  arrayNamerefs: ReadonlySet<string> | undefined,
+): boolean {
+  if (word?.Type !== "Word") return false;
+  const parts = nodeArray(word.Parts);
+  const namesArray = parts.some(
+    (part) =>
+      part.Type === "DblQuoted" &&
+      nodeArray(part.Parts).some(
+        (inner) =>
+          inner.Type === "ParamExp" &&
+          typeof inner.Param?.Value === "string" &&
+          arrayNamerefs?.has(inner.Param.Value) === true,
+      ),
+  );
+  const { fields } = describeWord(word, {
+    context: "command-argument",
+    dialect: dialect ?? "bash",
+  });
+  if (namesArray || fields.max !== 1) return false;
+  return (
+    fields.min === 1 ||
+    (dialect === "zsh" &&
+      parts.some(({ Type }) => Type !== "ParamExp" && Type !== "CmdSubst"))
+  );
+}
+
+/**
  * Returns the fixed scalar assignment prefix of a one-field wrapper operand.
  * The prefix anchors the field. Quoted scalar expansions and Bash tilde
  * replacements preserve its boundary, as do locale-dependent ANSI-C quotes.

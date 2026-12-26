@@ -53,6 +53,8 @@ _(Optional)_ Exact flag tokens that take an operand (e.g. `-u user`<!-- -->, `-n
 
 - Separate word: `-u user` (both words skipped). - Attached short form: `-uuser` (one word — everything after the flag character is the operand text, exactly like real getopt). - Clustered with preceding no-operand short flags: `-Eu user`<!-- -->/`-Euuser` (`-E` from [WrapperSpec.noArgFlags](./sh-analysis.wrapperspec.noargflags.md)<!-- -->, `-u` from here) — see [resolveArgv0()](./sh-analysis.resolveargv0.md)<!-- -->'s doc comment for the clustering algorithm. - Attached long form (only for an entry starting with `--`<!-- -->): `--long-flag=value` (one word).
 
+An operand in its own word must supply exactly one argument. When it might not (`sudo -u $user cmd`<!-- -->, `exec -a "$@" cmd`<!-- -->), the word after it could be the operand, so the chain ends at the uncertain operand word.
+
 Any of these forms is recognized without a separate `WrapperSpec` field — the shapes are derived structurally from `argFlags` and `noArgFlags` together, matching how real short-option parsing works, rather than needing to be spelled out per wrapper.
 
 </td></tr>
@@ -75,6 +77,61 @@ _(Optional)_ Assignment-operand scanning grammar, independent of the wrapper's n
 - `'shell-identifier'`<!-- -->: the ASCII `NAME=value` rule before `--`<!-- -->; options may resume after an assignment. - `'env'`<!-- -->: after options, consume words containing `=` (including after `--`<!-- -->). The first assignment ends option scanning permanently. Empty names (`=value`<!-- -->) produce `'ambiguous-assignment'` because GNU/glibc and BSD differ on whether they can be installed in the environment. - `'sudo'`<!-- -->: before `--`<!-- -->, consume words containing `=` unless they start with `/` or `=`<!-- -->; option scanning may resume after each assignment.
 
 Active option parsing always takes precedence over utility assignments: `--unset=NAME` is an option, whereas `env A=1 --unset=NAME cmd` treats that same word as an assignment. Omission means no assignment-operand grammar is assumed for this wrapper.
+
+</td></tr>
+<tr><td>
+
+[commandLookup?](./sh-analysis.wrapperspec.commandlookup.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+"shell" \| "executable" \| "builtin"
+
+</td><td>
+
+_(Optional)_ How this wrapper finds the command it runs, which decides which entries can match the next chain word:
+
+- `'shell'`<!-- -->: the shell's own lookup, so builtin wrappers still apply (Bash `command exec tool`<!-- -->). - `'executable'`<!-- -->: an external program, so entries with [shellBuiltin: true](./sh-analysis.wrapperspec.shellbuiltin.md) do not match (`env command tool`<!-- -->, Bash `exec command tool`<!-- -->). - `'builtin'`<!-- -->: a shell builtin, so only entries with `shellBuiltin: true` match (Zsh `builtin command tool`<!-- -->).
+
+Omission keeps the lookup in effect for the wrapper's own name. Set `'executable'` for an external utility. A shell function that runs `"$@"` can omit it.
+
+</td></tr>
+<tr><td>
+
+[commandLookupByDialect?](./sh-analysis.wrapperspec.commandlookupbydialect.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+Readonly&lt;Partial&lt;Record&lt;NonNullable&lt;[ResolveWordOptions](./sh-analysis.resolvewordoptions.md)<!-- -->\["dialect"\]&gt;, "shell" \| "executable" \| "builtin"&gt;&gt;&gt;
+
+</td><td>
+
+_(Optional)_ Overrides [WrapperSpec.commandLookup](./sh-analysis.wrapperspec.commandlookup.md) in the listed dialects. For example, `exec` finds an executable in Bash but still finds builtins in Zsh.
+
+</td></tr>
+<tr><td>
+
+[dialects?](./sh-analysis.wrapperspec.dialects.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+readonly NonNullable&lt;[ResolveWordOptions](./sh-analysis.resolvewordoptions.md)<!-- -->\["dialect"\]&gt;\[\]
+
+</td><td>
+
+_(Optional)_ Dialects in which this entry applies. Omission applies it always. Without a known dialect, only entries that omit this field match.
 
 </td></tr>
 <tr><td>
@@ -155,6 +212,74 @@ _(Optional)_ Exact flag tokens that take no operand of their own (e.g. `-i`<!-- 
 </td></tr>
 <tr><td>
 
+[noCommandFlags?](./sh-analysis.wrapperspec.nocommandflags.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+readonly string\[\]
+
+</td><td>
+
+_(Optional)_ Exact [WrapperSpec.noArgFlags](./sh-analysis.wrapperspec.noargflags.md) tokens that the wrapper rejects when a command follows, such as GNU `env -0`<!-- -->. Matched alone or in a short-flag cluster. A command after one is reported as `'rejected-invocation'`<!-- -->.
+
+</td></tr>
+<tr><td>
+
+[noOptions?](./sh-analysis.wrapperspec.nooptions.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+boolean
+
+</td><td>
+
+_(Optional)_ Whether the wrapper takes no options, so that the next word is the command even if it is `--` or starts with `-`<!-- -->. Zsh `noglob -- tool` runs a command named `--`<!-- -->. Assignment and positional operand rules still apply. Defaults to false.
+
+</td></tr>
+<tr><td>
+
+[optionalArgFlags?](./sh-analysis.wrapperspec.optionalargflags.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+readonly string\[\]
+
+</td><td>
+
+_(Optional)_ Exact flag tokens whose operand is optional and recognized only when attached: `--preserve-env` and `--preserve-env=HOME`<!-- -->. The next word is never consumed.
+
+</td></tr>
+<tr><td>
+
+[positionalOperandPattern?](./sh-analysis.wrapperspec.positionaloperandpattern.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+RegExp
+
+</td><td>
+
+_(Optional)_ The syntax accepted for each positional operand before the command. When a statically known operand does not match and a command follows, the result is `'rejected-invocation'`<!-- -->: `timeout nope tool` fails without running `tool`<!-- -->. Omission accepts any text.
+
+</td></tr>
+<tr><td>
+
 [positionalOperandsBeforeCommand?](./sh-analysis.wrapperspec.positionaloperandsbeforecommand.md)
 
 </td><td>
@@ -172,6 +297,57 @@ _(Optional)_ The number of plain (non-flag, non-assignment-operand) words this w
 </td></tr>
 <tr><td>
 
+[positionalOperandsEndOptions?](./sh-analysis.wrapperspec.positionaloperandsendoptions.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+boolean
+
+</td><td>
+
+_(Optional)_ Whether the first positional operand ends option parsing. Then a later `--` or flag-shaped word is the command, as in `timeout 5 -- tool`<!-- -->, which runs a command named `--`<!-- -->. Defaults to false.
+
+</td></tr>
+<tr><td>
+
+[requiresOption?](./sh-analysis.wrapperspec.requiresoption.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+boolean
+
+</td><td>
+
+_(Optional)_ Whether the wrapper rejects a command that no option precedes, reported as `'rejected-invocation'` at the command word. GNU `stdbuf tool` fails because it names no buffering mode. Defaults to false.
+
+</td></tr>
+<tr><td>
+
+[reservedWord?](./sh-analysis.wrapperspec.reservedword.md)
+
+</td><td>
+
+`readonly`
+
+</td><td>
+
+boolean
+
+</td><td>
+
+_(Optional)_ Whether the name is a reserved word, recognized only when written without quotes or escapes at the start of the command, or after another reserved word. Shell assignments can follow it, as in `nocorrect A=1 tool`<!-- -->. Models Zsh `nocorrect`<!-- -->: in `noglob nocorrect tool` the shell looks for a command named `nocorrect`<!-- -->. Defaults to false.
+
+</td></tr>
+<tr><td>
+
 [shellBuiltin?](./sh-analysis.wrapperspec.shellbuiltin.md)
 
 </td><td>
@@ -184,7 +360,9 @@ boolean
 
 </td><td>
 
-_(Optional)_ Whether this wrapper represents a shell builtin rather than an external utility. A path cannot reach a builtin: `/tmp/command` names an external executable, so its arguments must not be interpreted as builtin operands. When true, only exact entries in [WrapperSpec.names](./sh-analysis.wrapperspec.names.md) match; the absolute-path final-segment fallback is disabled. Explicitly listed path entries still match exactly. False or omitted preserves utility matching. The defaults mark `command` and `exec`<!-- -->; custom tables may mark their own builtins, such as `builtin`<!-- -->.
+_(Optional)_ Whether this wrapper represents a shell builtin rather than an external utility. A path cannot reach a builtin: `/tmp/command` names an external executable, so its arguments must not be interpreted as builtin operands. When true, only exact entries in [WrapperSpec.names](./sh-analysis.wrapperspec.names.md) match; the absolute-path final-segment fallback is disabled. Explicitly listed path entries still match exactly. False or omitted preserves utility matching. The defaults mark `command`<!-- -->, `exec`<!-- -->, `builtin` and the Zsh precommand modifiers; custom tables may mark their own builtins.
+
+A builtin is recognized only where the shell itself looks up the command. `env command tool` runs an external program named `command`<!-- -->, so the chain ends there. See [WrapperSpec.commandLookup](./sh-analysis.wrapperspec.commandlookup.md)<!-- -->.
 
 </td></tr>
 <tr><td>

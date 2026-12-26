@@ -6,12 +6,14 @@
 import { ShAnalyzeInvalidWrapperSpecError } from "./errors.js";
 import {
   commandWordFacts,
+  occupiesOneField,
   singleFieldAssignmentPrefix,
 } from "./describe-word.js";
 import type { WordFacts } from "./describe-word.js";
 import { deepFreeze } from "./deep-freeze.js";
 import { nodeArray } from "./node-helpers.js";
 import { observedArrayNamerefs } from "./array-namerefs.js";
+import type { Word } from "sh-ast";
 import type { CommandSite } from "./enumerate-commands.js";
 import type { ResolveWordOptions, WordResolution } from "./resolve-word.js";
 
@@ -76,10 +78,67 @@ export interface WrapperSpec {
    * When true, only exact entries in {@link WrapperSpec.names} match; the
    * absolute-path final-segment fallback is disabled. Explicitly listed path
    * entries still match exactly. False or omitted preserves utility matching.
-   * The defaults mark `command` and `exec`; custom tables may mark their own
-   * builtins, such as `builtin`.
+   * The defaults mark `command`, `exec`, `builtin` and the Zsh precommand modifiers;
+   * custom tables may mark their own builtins.
+   *
+   * A builtin is recognized only where the shell itself looks up the command.
+   * `env command tool` runs an external program named `command`, so the chain
+   * ends there. See {@link WrapperSpec.commandLookup}.
    */
   readonly shellBuiltin?: boolean;
+
+  /**
+   * How this wrapper finds the command it runs, which decides which entries
+   * can match the next chain word:
+   *
+   * - `'shell'`: the shell's own lookup, so builtin wrappers still apply
+   *   (Bash `command exec tool`).
+   * - `'executable'`: an external program, so entries with
+   *   {@link WrapperSpec.shellBuiltin | shellBuiltin: true} do not match
+   *   (`env command tool`, Bash `exec command tool`).
+   * - `'builtin'`: a shell builtin, so only entries with `shellBuiltin: true`
+   *   match (Zsh `builtin command tool`).
+   *
+   * Omission keeps the lookup in effect for the wrapper's own name. Set
+   * `'executable'` for an external utility. A shell function that runs `"$@"`
+   * can omit it.
+   */
+  readonly commandLookup?: "shell" | "executable" | "builtin";
+
+  /**
+   * Overrides {@link WrapperSpec.commandLookup} in the listed dialects. For
+   * example, `exec` finds an executable in Bash but still finds builtins in Zsh.
+   */
+  readonly commandLookupByDialect?: Readonly<
+    Partial<
+      Record<
+        NonNullable<ResolveWordOptions["dialect"]>,
+        "shell" | "executable" | "builtin"
+      >
+    >
+  >;
+
+  /**
+   * Dialects in which this entry applies. Omission applies it always. Without
+   * a known dialect, only entries that omit this field match.
+   */
+  readonly dialects?: readonly NonNullable<ResolveWordOptions["dialect"]>[];
+
+  /**
+   * Whether the name is a reserved word, recognized only when written without
+   * quotes or escapes at the start of the command, or after another reserved
+   * word. Shell assignments can follow it, as in `nocorrect A=1 tool`. Models Zsh `nocorrect`: in `noglob nocorrect tool` the shell looks
+   * for a command named `nocorrect`. Defaults to false.
+   */
+  readonly reservedWord?: boolean;
+
+  /**
+   * Whether the wrapper takes no options, so that the next word is the command
+   * even if it is `--` or starts with `-`. Zsh `noglob -- tool` runs a command
+   * named `--`. Assignment and positional operand rules still apply. Defaults
+   * to false.
+   */
+  readonly noOptions?: boolean;
 
   /**
    * Assignment-operand scanning grammar, independent of the wrapper's name.
@@ -136,12 +195,30 @@ export interface WrapperSpec {
    * - Attached long form (only for an entry starting with `--`):
    *   `--long-flag=value` (one word).
    *
+   * An operand in its own word must supply exactly one argument. When it might
+   * not (`sudo -u $user cmd`, `exec -a "$@" cmd`), the word after it could be
+   * the operand, so the chain ends at the uncertain operand word.
+   *
    * Any of these forms is recognized without a separate `WrapperSpec`
    * field — the shapes are derived structurally from `argFlags` and
    * `noArgFlags` together, matching how real short-option parsing works,
    * rather than needing to be spelled out per wrapper.
    */
   readonly argFlags?: readonly string[];
+
+  /**
+   * Exact flag tokens whose operand is optional and recognized only when
+   * attached: `--preserve-env` and `--preserve-env=HOME`. The next word is
+   * never consumed.
+   */
+  readonly optionalArgFlags?: readonly string[];
+
+  /**
+   * Exact {@link WrapperSpec.noArgFlags} tokens that the wrapper rejects when
+   * a command follows, such as GNU `env -0`. Matched alone or in a short-flag
+   * cluster. A command after one is reported as `'rejected-invocation'`.
+   */
+  readonly noCommandFlags?: readonly string[];
 
   /**
    * Exact flag tokens (and, for a `--`-prefixed entry, its attached
@@ -176,7 +253,39 @@ export interface WrapperSpec {
    * mandatory `DURATION` operand (`timeout 10 rm -rf x`).
    */
   readonly positionalOperandsBeforeCommand?: number;
+
+  /**
+   * The syntax accepted for each positional operand before the command. When a
+   * statically known operand does not match and a command follows, the result is
+   * `'rejected-invocation'`: `timeout nope tool` fails without running `tool`.
+   * Omission accepts any text.
+   */
+  readonly positionalOperandPattern?: RegExp;
+
+  /**
+   * Whether the first positional operand ends option parsing. Then a later
+   * `--` or flag-shaped word is the command, as in `timeout 5 -- tool`, which
+   * runs a command named `--`. Defaults to false.
+   */
+  readonly positionalOperandsEndOptions?: boolean;
+
+  /**
+   * Whether the wrapper rejects a command that no option precedes, reported as
+   * `'rejected-invocation'` at the command word. GNU `stdbuf tool` fails
+   * because it names no buffering mode. Defaults to false.
+   */
+  readonly requiresOption?: boolean;
 }
+
+/**
+ * GNU timeout's DURATION: a nonnegative C `strtod` number with an optional
+ * `s`, `m`, `h` or `d` suffix. `strtod` skips leading whitespace and accepts
+ * hexadecimal and infinite values and negative zero. The decimal separator is
+ * that of the C locale. Each digit run has one possible match, so checking a
+ * long operand takes linear time.
+ */
+const TIMEOUT_DURATION =
+  /^\s*(?:\+?(?:0[xX](?:[\da-fA-F]+(?:\.[\da-fA-F]*)?|\.[\da-fA-F]+)(?:[pP][+-]?\d+)?|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[iI][nN][fF](?:[iI][nN][iI][tT][yY])?)|-(?:0[xX](?:0+(?:\.0*)?|\.0+)(?:[pP][+-]?\d+)?|(?:0+(?:\.0*)?|\.0+)(?:[eE][+-]?\d+)?))[smhd]?$/;
 
 /**
  * `sh-analysis`'s default {@link WrapperSpec} table — every entry's
@@ -240,7 +349,17 @@ export const DEFAULT_TRANSPARENT_WRAPPERS: readonly WrapperSpec[] = deepFreeze([
     shellBuiltin: true,
     noArgFlags: ["-p"],
     stopsChainFlags: ["-v", "-V"],
+    // Set explicitly so that `builtin command env tool` reaches `env` and `tool`.
+    commandLookup: "shell",
+    // Zsh `command noglob tool` looks for a program named `noglob`.
+    commandLookupByDialect: { zsh: "executable" },
   },
+
+  // `builtin name [arguments]` — Bash Reference Manual §4.2. It runs only
+  // builtins, so `builtin env tool` fails rather than running `tool`. Whether
+  // the last name is a builtin is not checked. The entry also applies in POSIX
+  // mode, although dash has no `builtin`.
+  { names: ["builtin"], shellBuiltin: true, commandLookup: "builtin" },
 
   // `exec [-cl] [-a name] [command [arguments]]` — Bash Reference Manual
   // §4.1. `-c`/`-l` take no operand; `-a name` supplies argv0 for the
@@ -250,6 +369,9 @@ export const DEFAULT_TRANSPARENT_WRAPPERS: readonly WrapperSpec[] = deepFreeze([
     shellBuiltin: true,
     noArgFlags: ["-c", "-l"],
     argFlags: ["-a"],
+    commandLookup: "executable",
+    // mksh and Zsh `exec` still find builtins, unlike Bash and dash.
+    commandLookupByDialect: { mksh: "shell", zsh: "shell" },
   },
 
   // `env [-i0v] [-u name] [-C dir] [name=value]... [utility
@@ -260,6 +382,7 @@ export const DEFAULT_TRANSPARENT_WRAPPERS: readonly WrapperSpec[] = deepFreeze([
   // `argFlags` entry — see `unresolvableFlags` below.
   {
     names: ["env"],
+    commandLookup: "executable",
     // GNU env v9.8 src/env.c and FreeBSD releng/14.3 usr.bin/env/env.c
     // scan strchr(word, '=') after getopt; options never resume afterward.
     // https://github.com/coreutils/coreutils/blob/v9.8/src/env.c#L797
@@ -268,6 +391,8 @@ export const DEFAULT_TRANSPARENT_WRAPPERS: readonly WrapperSpec[] = deepFreeze([
     loneDashEndsOptions: true,
     noArgFlags: ["-i", "--ignore-environment", "-0", "--null", "-v", "--debug"],
     argFlags: ["-u", "--unset", "-C", "--chdir"],
+    // GNU env exits with "cannot specify --null (-0) with command".
+    noCommandFlags: ["-0", "--null"],
     // GNU env(1) `-S`/`--split-string=S`: processes and splits `S` into
     // separate arguments, splicing them into the invoked command's argv
     // (documented use: shebang lines with multiple arguments) — verified
@@ -284,7 +409,7 @@ export const DEFAULT_TRANSPARENT_WRAPPERS: readonly WrapperSpec[] = deepFreeze([
   // `nohup utility [argument...]` — POSIX `nohup`. No documented options
   // besides the utility itself; the word right after `nohup` is always
   // the wrapped command.
-  { names: ["nohup"] },
+  { names: ["nohup"], commandLookup: "executable" },
 
   // `nice [-n adjustment] utility [argument...]` (GNU coreutils nice(1))
   // or the POSIX legacy attached form `nice -increment utility` (POSIX
@@ -294,6 +419,7 @@ export const DEFAULT_TRANSPARENT_WRAPPERS: readonly WrapperSpec[] = deepFreeze([
   // against GNU coreutils nice(1) — `nice -n10 cmd` runs `cmd`).
   {
     names: ["nice"],
+    commandLookup: "executable",
     argFlags: ["-n", "--adjustment"],
     noArgFlagPattern: /^-\d+$/,
   },
@@ -311,6 +437,7 @@ export const DEFAULT_TRANSPARENT_WRAPPERS: readonly WrapperSpec[] = deepFreeze([
   // (GNU) take one.
   {
     names: ["time"],
+    commandLookup: "executable",
     noArgFlags: ["-p", "--verbose", "--portability"],
     argFlags: ["-o", "--output", "-f", "--format"],
   },
@@ -319,18 +446,36 @@ export const DEFAULT_TRANSPARENT_WRAPPERS: readonly WrapperSpec[] = deepFreeze([
   // timeout(1). `--preserve-status`/`--foreground`/`-v` take no operand;
   // `-k`/`-s` take one; `DURATION` is a single mandatory positional
   // operand before the wrapped command, regardless of how many flags
-  // precede it.
+  // precede it. Its getopt string starts with `+`, so option parsing ends at
+  // DURATION, and an invalid DURATION exits before running anything.
+  // https://github.com/coreutils/coreutils/blob/v9.8/src/timeout.c
   {
     names: ["timeout"],
+    commandLookup: "executable",
     noArgFlags: ["--preserve-status", "--foreground", "-v", "--verbose"],
     argFlags: ["-k", "--kill-after", "-s", "--signal"],
     positionalOperandsBeforeCommand: 1,
+    positionalOperandPattern: TIMEOUT_DURATION,
+    positionalOperandsEndOptions: true,
   },
+
+  // `stdbuf OPTION... COMMAND` — GNU coreutils stdbuf(1). Each option takes a
+  // buffering mode, and at least one is required. The mode is not checked.
+  // https://www.gnu.org/software/coreutils/manual/html_node/stdbuf-invocation.html
+  {
+    names: ["stdbuf"],
+    commandLookup: "executable",
+    argFlags: ["-i", "--input", "-o", "--output", "-e", "--error"],
+    requiresOption: true,
+  },
+
   // sudo(8). Only option forms that are documented (verified against real
   // `sudo -h` usage/option output) to still be followed by a command are
   // modeled: `-A`/`-b`/`-E`/`-H`/`-k`/`-n`/`-P`/`-S` take no operand;
   // `-g group`/`-p prompt`/`-u user` take one, in any getopt-standard
-  // attached/clustered form (e.g. `-ualice`, `-Eu alice`). Deliberately
+  // attached/clustered form (e.g. `-ualice`, `-Eu alice`). Their documented
+  // long forms are modeled too, with `--preserve-env[=list]` taking only an
+  // attached list. Deliberately
   // excludes `-e`/`-i`/`-l`/`-s`/`-v`/`-K` — sudo(8) documents these as
   // changing sudo's *mode* (edit, login shell, list, shell, validate,
   // reset) such that no ordinary "wrapped command" word necessarily
@@ -338,7 +483,7 @@ export const DEFAULT_TRANSPARENT_WRAPPERS: readonly WrapperSpec[] = deepFreeze([
   // command that isn't really there. Also deliberately excludes
   // `-D`/`--chdir`, `-C`/`--close-from`, `-R`/`--chroot`,
   // `-T`/`--command-timeout`, `-h`/`--host`, `-U`/`--other-user`,
-  // `--preserve-env[=list]`, and every other option `sudo -h` documents
+  // and every other option `sudo -h` documents
   // that this table doesn't name above — an unrecognized flag-shaped word
   // now correctly makes the whole resolution unresolvable (see
   // `resolveArgv0`'s doc comment) rather than being silently misidentified
@@ -347,12 +492,50 @@ export const DEFAULT_TRANSPARENT_WRAPPERS: readonly WrapperSpec[] = deepFreeze([
   // environment-setting mechanism, "similar to env" per sudo(8).
   {
     names: ["sudo"],
+    commandLookup: "executable",
     // is_envar rejects '/' and '=' prefixes; !got_end_of_args prevents
     // assignments after --, while the enclosing loop resumes getopt.
     // https://github.com/sudo-project/sudo/blob/v1.9.17p2/src/parse_args.c#L263
     assignmentOperands: "sudo",
-    noArgFlags: ["-A", "-b", "-E", "-H", "-k", "-n", "-P", "-S"],
-    argFlags: ["-g", "-p", "-u"],
+    noArgFlags: [
+      "-A",
+      "--askpass",
+      "-b",
+      "--background",
+      "-E",
+      "-H",
+      "--set-home",
+      "-k",
+      "--reset-timestamp",
+      "-n",
+      "--non-interactive",
+      "-P",
+      "--preserve-groups",
+      "-S",
+      "--stdin",
+    ],
+    argFlags: ["-g", "--group", "-p", "--prompt", "-u", "--user"],
+    optionalArgFlags: ["--preserve-env"],
+  },
+
+  // Zsh precommand modifiers, checked against zsh 5.9. `exec`, `command` and
+  // `builtin` above are modifiers too. `noglob` and `-` have no options:
+  // `noglob -- tool` runs `--`.
+  // https://zsh.sourceforge.io/Doc/Release/Shell-Grammar.html#Precommand-Modifiers
+  {
+    names: ["noglob", "-"],
+    dialects: ["zsh"],
+    shellBuiltin: true,
+    noOptions: true,
+    commandLookup: "shell",
+  },
+  {
+    names: ["nocorrect"],
+    dialects: ["zsh"],
+    shellBuiltin: true,
+    reservedWord: true,
+    noOptions: true,
+    commandLookup: "shell",
   },
 ]);
 
@@ -663,6 +846,9 @@ export interface ResolveArgv0Options {
  *   `env =value cmd` (GNU/glibc accepts an empty name; BSD rejects it).
  *   Neither the following command nor the operand itself is guessed as
  *   the effective command.
+ * - `'rejected-invocation'` — the wrapper reports a usage error instead of
+ *   running the command after it: `timeout nope tool` (invalid duration) or
+ *   GNU `env -0 tool`. The chain index identifies the operand or flag at fault.
  * - `'replacement-string'` — an `xargs` template word needed to follow a
  *   wrapper chain contains the launcher’s input replacement string.
  *
@@ -678,6 +864,7 @@ export type Argv0UnresolvedReason =
   | "unknown-flag"
   | "embedded-command"
   | "ambiguous-assignment"
+  | "rejected-invocation"
   | "replacement-string";
 
 /**
@@ -889,22 +1076,34 @@ export function matchShortFlagCluster(
   return { flag: text, words: 1 };
 }
 
+/** Which commands the word at a chain position can name. */
+type CommandLookup = NonNullable<WrapperSpec["commandLookup"]>;
+
 /**
  * The wrapper entry that recognizes `text`: an exact `names` match, else, for
  * an absolute path only, a non-builtin match on its final path segment (see
- * {@link WrapperSpec.names}). Relative paths and shell builtins never use
- * segment matching. Executable-launch ranges consider external wrappers only.
+ * {@link WrapperSpec.names}). The first applicable entry in the table wins.
+ * Relative paths and shell builtins never use segment matching.
  */
 function findWrapperSpec(
   wrappers: readonly WrapperSpec[],
   text: string,
-  shellInvocation: boolean,
+  lookup: CommandLookup,
+  dialect: ResolveArgv0Options["dialect"],
+  reservedWordPosition: boolean,
 ): WrapperSpec | undefined {
-  const exact = wrappers.find(
-    (spec) =>
-      (shellInvocation || spec.shellBuiltin !== true) &&
-      spec.names.includes(text),
-  );
+  const find = (
+    matches: (spec: WrapperSpec) => boolean,
+  ): WrapperSpec | undefined =>
+    wrappers.find(
+      (spec) =>
+        matches(spec) &&
+        lookup !== (spec.shellBuiltin === true ? "executable" : "builtin") &&
+        (spec.dialects === undefined ||
+          (dialect !== undefined && spec.dialects.includes(dialect))) &&
+        (spec.reservedWord !== true || reservedWordPosition),
+    );
+  const exact = find((spec) => spec.names.includes(text));
   if (exact !== undefined || !text.startsWith("/")) {
     return exact;
   }
@@ -912,9 +1111,32 @@ function findWrapperSpec(
   if (name === "") {
     return undefined;
   }
-  return wrappers.find(
+  return find(
     (spec) => spec.shellBuiltin !== true && spec.names.includes(name),
   );
+}
+
+/** Whether a syntax word is an unquoted `NAME=`, `NAME+=` or `NAME[...]=` assignment. */
+function isShellAssignment(node: Word | null | undefined): boolean {
+  const first = node?.Parts?.[0];
+  return (
+    first?.Type === "Lit" &&
+    typeof first.Value === "string" &&
+    /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/.test(first.Value)
+  );
+}
+
+/** Whether a syntax word is exactly `text` with no quotes or escapes, as reserved words require. */
+function isBareWord(node: Word | null | undefined, text: string): boolean {
+  const parts = node?.Parts;
+  return (
+    parts?.length === 1 && parts[0]?.Type === "Lit" && parts[0].Value === text
+  );
+}
+
+/** Tests a caller's pattern without the state that `g` and `y` flags keep in `lastIndex`. */
+function matchesPattern(text: string, pattern: RegExp | undefined): boolean {
+  return pattern !== undefined && text.search(pattern) !== -1;
 }
 
 /** The outcome of {@link advancePastWrapperOperands} scanning `spec`'s own operands forward from a starting index. */
@@ -926,6 +1148,8 @@ type AdvanceResult =
       readonly reason: Argv0UnresolvedReason;
       /** Argument responsible for the synthetic failure, rather than a guessed command. */
       readonly index: number;
+      /** Last word that affected the result, when it lies after `index`. */
+      readonly scannedTo?: number;
     };
 
 /**
@@ -984,7 +1208,23 @@ function advancePastWrapperOperands(
 ): AdvanceResult {
   let index = startIndex;
   let positionalSeen = 0;
-  let optionsEnded = false;
+  let optionsEnded = spec.noOptions === true;
+  // A usage error matters only once a command word is found: `env -0` alone is valid.
+  let rejectedAt: number | undefined;
+  let optionSeen = false;
+  /** The operand after a flag, if it might not supply exactly one argument. */
+  const uncertainOperand = (flagIndex: number): number | undefined => {
+    const operand = flagIndex + 1;
+    return operand < argv.length &&
+      !argv[operand].static &&
+      !occupiesOneField(
+        site.node.Args?.[originalIndex(operand)],
+        dialect,
+        arrayNamerefs,
+      )
+      ? operand
+      : undefined;
+  };
   const assignmentGrammar = spec.assignmentOperands;
   const arrayNamerefs =
     dialect === undefined || dialect === "bash"
@@ -994,6 +1234,13 @@ function advancePastWrapperOperands(
   while (index < argv.length) {
     // `index < argv.length` just checked above, so this is a real element.
     const word = argv[index];
+    if (
+      spec.reservedWord === true &&
+      isShellAssignment(site.node.Args?.[originalIndex(index)])
+    ) {
+      index += 1;
+      continue;
+    }
     const text = word.static
       ? word.text
       : assignmentGrammar !== undefined &&
@@ -1056,6 +1303,7 @@ function advancePastWrapperOperands(
     // A fixed prefix can establish an assignment, but cannot identify a flag or command.
     if (!word.static) return { kind: "next", index };
     if (!optionsEnded) {
+      optionSeen ||= looksLikeFlag(text);
       if (
         spec.unresolvableFlags !== undefined &&
         matchesWholeOrAttachedFlag(text, spec.unresolvableFlags)
@@ -1074,26 +1322,49 @@ function advancePastWrapperOperands(
         return { kind: "truncated", index };
       }
       if (spec.noArgFlags?.includes(text) === true) {
+        if (spec.noCommandFlags?.includes(text) === true) rejectedAt ??= index;
         index += 1;
         continue;
       }
-      if (spec.noArgFlagPattern?.test(text) === true) {
+      if (matchesPattern(text, spec.noArgFlagPattern)) {
         index += 1;
         continue;
       }
       if (spec.argFlags?.includes(text) === true) {
+        const uncertain = uncertainOperand(index);
+        if (uncertain !== undefined) return { kind: "next", index: uncertain };
         index += 2;
         continue;
       }
       if (
-        spec.argFlags !== undefined &&
-        matchesAttachedLongFlag(text, spec.argFlags)
+        spec.optionalArgFlags?.includes(text) === true ||
+        matchesAttachedLongFlag(text, spec.argFlags ?? []) ||
+        matchesAttachedLongFlag(text, spec.optionalArgFlags ?? [])
       ) {
         index += 1;
         continue;
       }
-      const clusterMatch = matchShortFlagCluster(text, spec);
+      const clusterMatch = matchShortFlagCluster(
+        text,
+        spec,
+        spec.optionalArgFlags,
+      );
       if (clusterMatch !== undefined) {
+        const letters = text.slice(
+          1,
+          text.length - (clusterMatch.attached?.length ?? 0),
+        );
+        if (
+          Array.from(letters).some((letter) =>
+            spec.noCommandFlags?.includes(`-${letter}`),
+          )
+        )
+          rejectedAt ??= index;
+        if (clusterMatch.words === 2) {
+          const uncertain = uncertainOperand(index);
+          if (uncertain !== undefined)
+            return { kind: "next", index: uncertain };
+        }
         index += clusterMatch.words;
         continue;
       }
@@ -1116,11 +1387,25 @@ function advancePastWrapperOperands(
       }
     }
     if (positionalSeen < requiredPositional) {
+      if (
+        spec.positionalOperandPattern !== undefined &&
+        !matchesPattern(text, spec.positionalOperandPattern)
+      )
+        rejectedAt ??= index;
+      if (spec.positionalOperandsEndOptions === true) optionsEnded = true;
       positionalSeen += 1;
       index += 1;
       continue;
     }
-    return { kind: "next", index };
+    if (spec.requiresOption === true && !optionSeen) rejectedAt ??= index;
+    return rejectedAt === undefined
+      ? { kind: "next", index }
+      : {
+          kind: "unresolvable",
+          reason: "rejected-invocation",
+          index: rejectedAt,
+          scannedTo: index,
+        };
   }
   return { kind: "truncated", index };
 }
@@ -1260,6 +1545,9 @@ function isNonEmptyStringArray(value: unknown): value is readonly string[] {
   );
 }
 
+/** Dialect names accepted in a supplied wrapper table. */
+const SHELL_DIALECTS: readonly string[] = ["posix", "bash", "mksh", "zsh"];
+
 /**
  * Validates one injected {@link WrapperSpec} entry's shape, throwing
  * {@link ShAnalyzeInvalidWrapperSpecError} on the first problem found —
@@ -1285,6 +1573,8 @@ function validateWrapperSpec(spec: WrapperSpec, index: number): void {
   const stringArrayFields: readonly (keyof WrapperSpec)[] = [
     "noArgFlags",
     "argFlags",
+    "optionalArgFlags",
+    "noCommandFlags",
     "unresolvableFlags",
     "stopsChainFlags",
   ];
@@ -1307,20 +1597,54 @@ function validateWrapperSpec(spec: WrapperSpec, index: number): void {
       `${context}.skipAssignmentOperands was removed; use assignmentOperands`,
     );
   }
+  for (const field of [
+    "shellBuiltin",
+    "loneDashEndsOptions",
+    "reservedWord",
+    "noOptions",
+    "positionalOperandsEndOptions",
+    "requiresOption",
+  ] as const) {
+    const value: unknown = spec[field];
+    if (value !== undefined && typeof value !== "boolean") {
+      throw new ShAnalyzeInvalidWrapperSpecError(
+        `${context}.${field} must be a boolean when present`,
+      );
+    }
+  }
+  const lookups: readonly unknown[] = ["shell", "executable", "builtin"];
   if (
-    spec.shellBuiltin !== undefined &&
-    typeof spec.shellBuiltin !== "boolean"
+    spec.commandLookup !== undefined &&
+    !lookups.includes(spec.commandLookup)
   ) {
     throw new ShAnalyzeInvalidWrapperSpecError(
-      `${context}.shellBuiltin must be a boolean when present`,
+      `${context}.commandLookup must be shell, executable, or builtin when present`,
     );
   }
+  const byDialect: unknown = spec.commandLookupByDialect;
   if (
-    spec.loneDashEndsOptions !== undefined &&
-    typeof spec.loneDashEndsOptions !== "boolean"
+    byDialect !== undefined &&
+    (typeof byDialect !== "object" ||
+      byDialect === null ||
+      !Object.entries(byDialect).every(
+        ([dialect, lookup]) =>
+          SHELL_DIALECTS.includes(dialect) && lookups.includes(lookup),
+      ))
   ) {
     throw new ShAnalyzeInvalidWrapperSpecError(
-      `${context}.loneDashEndsOptions must be a boolean when present`,
+      `${context}.commandLookupByDialect must map shell dialects to shell, executable, or builtin when present`,
+    );
+  }
+  const dialects: unknown = spec.dialects;
+  if (
+    dialects !== undefined &&
+    !(
+      isNonEmptyStringArray(dialects) &&
+      dialects.every((dialect) => SHELL_DIALECTS.includes(dialect))
+    )
+  ) {
+    throw new ShAnalyzeInvalidWrapperSpecError(
+      `${context}.dialects must be a non-empty array of shell dialects when present`,
     );
   }
   // JavaScript callers can bypass the declared union; validate raw boundary data.
@@ -1335,13 +1659,15 @@ function validateWrapperSpec(spec: WrapperSpec, index: number): void {
       `${context}.assignmentOperands must be shell-identifier, env, or sudo when present`,
     );
   }
-  if (
-    spec.noArgFlagPattern !== undefined &&
-    !(spec.noArgFlagPattern instanceof RegExp)
-  ) {
-    throw new ShAnalyzeInvalidWrapperSpecError(
-      `${context}.noArgFlagPattern must be a RegExp when present`,
-    );
+  for (const field of [
+    "noArgFlagPattern",
+    "positionalOperandPattern",
+  ] as const) {
+    if (spec[field] !== undefined && !(spec[field] instanceof RegExp)) {
+      throw new ShAnalyzeInvalidWrapperSpecError(
+        `${context}.${field} must be a RegExp when present`,
+      );
+    }
   }
   if (
     spec.positionalOperandsBeforeCommand !== undefined &&
@@ -1526,7 +1852,7 @@ function validateInterpreterSpec(
  * documented in {@link describeWord}. Literal Bash declarations of namerefs
  * to array `[@]` in the enumerated tree preserve uncertainty for those names.
  * Otherwise,
- * four distinct cases all stop the chain immediately at that word rather than
+ * five distinct cases all stop the chain immediately at that word rather than
  * falling back to any other guess:
  *
  * 1. `argv0` or any wrapper's located word itself resolves `static: false`
@@ -1558,6 +1884,18 @@ function validateInterpreterSpec(
  *    the command is a plain shell invocation. The `-c` string itself is never
  *    parsed.
  *
+ * 5. The wrapper would reject the invocation, so nothing runs:
+ *    `timeout nope tool` and GNU `env -0 tool` report `'rejected-invocation'`.
+ *
+ * Builtin wrappers are followed only where the shell looks up the command:
+ * `env command tool` resolves to an external program named `command`. Zsh
+ * precommand modifiers (`noglob`, `nocorrect`, `-`) need the Zsh
+ * dialect.
+ *
+ * Wrapper names are assumed to have their usual meaning. A function or alias
+ * that shadows one (`env() { :; }; env tool`) is not detected, and resolution
+ * still follows the name as the utility or builtin.
+ *
  * Known limits: the table models common option spellings, not a full
  * emulation of each shell's option parser. Unusual spellings can be
  * misclassified in either direction:
@@ -1566,6 +1904,8 @@ function validateInterpreterSpec(
  * - `ksh -c +c M`, or a dynamic word after `-c` that expands to an option.
  * - mksh's selector-bearing operands in `mksh -o -c M` and `mksh -o +c M`.
  * - A lone `+` before `-c`, e.g. `bash + -c M`.
+ * - Zsh `exec` options after a modifier chain that includes `-`, e.g.
+ *   `- exec -- M`, where Zsh runs a command named `--`.
  * - Zsh grammar switches, e.g. `zsh -o shoptionletters -b -c M`.
  *
  * `VAR=val` shell-assignment prefixes on the `CallExpr` itself
@@ -1756,6 +2096,8 @@ function resolveArgv0Range(
   const chain: Argv0ChainWord[] = [];
   // Provenance is captured at discovery, so repeated text and skipped operands are unambiguous.
   const chainIndices: number[] = [];
+  let lookup: CommandLookup = shellInvocation ? "shell" : "executable";
+  let reservedWordPosition = shellInvocation;
   let index = start;
   while (index < argv.length) {
     // `index < argv.length` just checked above, so this is a real element.
@@ -1765,7 +2107,14 @@ function resolveArgv0Range(
     if (!word.static) {
       break;
     }
-    const spec = findWrapperSpec(wrappers, word.text, shellInvocation);
+    const spec = findWrapperSpec(
+      wrappers,
+      word.text,
+      lookup,
+      dialect,
+      reservedWordPosition &&
+        isBareWord(site.node.Args?.[originalIndex(index)], word.text),
+    );
     if (spec === undefined) {
       // No selector can occur before the first option word. Ordinary
       // commands, scripts and dynamic first operands need no interpreter
@@ -1797,9 +2146,13 @@ function resolveArgv0Range(
       dialect,
       originalIndex,
     );
+    const scannedTo =
+      result.kind === "unresolvable"
+        ? (result.scannedTo ?? result.index)
+        : result.index;
     // The first replacement-sensitive word can change this wrapper’s grammar,
     // even if the template scan consumed it as a required option value.
-    if (replacementIndex !== undefined && replacementIndex <= result.index) {
+    if (replacementIndex !== undefined && replacementIndex <= scannedTo) {
       chain.push({ static: false, reason: "replacement-string" });
       chainIndices.push(originalIndex(replacementIndex));
       break;
@@ -1813,6 +2166,11 @@ function resolveArgv0Range(
       break;
     }
     index = result.index;
+    lookup =
+      (dialect && spec.commandLookupByDialect?.[dialect]) ??
+      spec.commandLookup ??
+      lookup;
+    reservedWordPosition &&= spec.reservedWord === true;
   }
   // The scan always starts with at least one surviving word.
   const effective = chain[chain.length - 1];

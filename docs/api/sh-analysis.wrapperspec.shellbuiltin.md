@@ -4,7 +4,9 @@
 
 ## WrapperSpec.shellBuiltin property
 
-Whether this wrapper represents a shell builtin rather than an external utility. A path cannot reach a builtin: `/tmp/command` names an external executable, so its arguments must not be interpreted as builtin operands. When true, only exact entries in [WrapperSpec.names](./sh-analysis.wrapperspec.names.md) match; the absolute-path final-segment fallback is disabled. Explicitly listed path entries still match exactly. False or omitted preserves utility matching. The defaults mark `command` and `exec`<!-- -->; custom tables may mark their own builtins, such as `builtin`<!-- -->.
+Whether this wrapper represents a shell builtin rather than an external utility. A path cannot reach a builtin: `/tmp/command` names an external executable, so its arguments must not be interpreted as builtin operands. When true, only exact entries in [WrapperSpec.names](./sh-analysis.wrapperspec.names.md) match; the absolute-path final-segment fallback is disabled. Explicitly listed path entries still match exactly. False or omitted preserves utility matching. The defaults mark `command`<!-- -->, `exec`<!-- -->, `builtin` and the Zsh precommand modifiers; custom tables may mark their own builtins.
+
+A builtin is recognized only where the shell itself looks up the command. `env command tool` runs an external program named `command`<!-- -->, so the chain ends there. See [WrapperSpec.commandLookup](./sh-analysis.wrapperspec.commandlookup.md)<!-- -->.
 
 **Signature:**
 
