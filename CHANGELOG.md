@@ -1,5 +1,27 @@
 # sh-analysis
 
+## 0.6.0
+
+### Minor Changes
+
+- [#43](https://github.com/mike-north/sh-analysis/pull/43) [`6894ab5`](https://github.com/mike-north/sh-analysis/commit/6894ab5dad57e7a2c862d3218cfcd1fcbca53be7) Thanks [@mike-north](https://github.com/mike-north)! - Resolve wrappers to the command that actually runs.
+
+  - Follow `builtin`, `stdbuf`, the long forms of the modelled `sudo` options (`--user=root`, `--non-interactive`, `--preserve-env=HOME`), and, with the Zsh dialect, `noglob`, `nocorrect` and `-`.
+  - Follow builtin wrappers only where the shell looks up the command. `env command tool` and Bash `exec command tool` now resolve to `command`.
+  - Treat `--` or a flag after `timeout`'s duration as the command.
+  - Report the new reason `rejected-invocation` for `timeout nope tool`, `env -0 tool` and `stdbuf tool`, which run nothing.
+  - End the chain at an option operand that might not be exactly one argument, as in `exec -a "$@" tool` or `sudo -u $user tool`.
+
+  `WrapperSpec` gains `commandLookup`, `commandLookupByDialect`, `dialects`, `reservedWord`, `noOptions`, `optionalArgFlags`, `noCommandFlags`, `positionalOperandPattern`, `positionalOperandsEndOptions` and `requiresOption`. Custom entries that omit them keep their option grammar.
+
+- [#40](https://github.com/mike-north/sh-analysis/pull/40) [`093571b`](https://github.com/mike-north/sh-analysis/commit/093571b2a257211495c822919baa5de8b0d42aa7) Thanks [@mike-north](https://github.com/mike-north)! - Report package-runner launches through `resolveCommandLaunches` with source argument indices and explicit uncertainty for package-selected executables.
+
+  Subcommand-based runners require literal launch selectors. The pnpm 12 grammars cover recursive aliases, workspace filters, and package options before or after `dlx`. The Bun package-runner grammar recognizes `--no-env-file` and other Bun 1.4 flags.
+
+  The npm grammar handles Boolean configuration flags alongside value-taking options, and the pnpm grammar accepts both bare and attached `--config.<key>` overrides.
+
+  The uv tool grammar distinguishes package requests from Python script operands.
+
 ## 0.5.0
 
 ### Minor Changes
